@@ -37,6 +37,7 @@ fun PocketDigicamApp() {
 
     var cameraOk by remember { mutableStateOf(granted(Manifest.permission.CAMERA)) }
     var micOk by remember { mutableStateOf(granted(Manifest.permission.RECORD_AUDIO)) }
+    var editing by remember { mutableStateOf(false) }
 
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -46,7 +47,11 @@ fun PocketDigicamApp() {
     }
 
     if (cameraOk) {
-        CameraScreen()
+        if (editing) {
+            EditScreen(onClose = { editing = false })
+        } else {
+            CameraScreen(onEdit = { editing = true })
+        }
         return
     }
 

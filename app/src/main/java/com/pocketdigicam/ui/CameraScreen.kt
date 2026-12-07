@@ -47,7 +47,7 @@ private val Mono = FontFamily.Monospace
 
 /** Camera screen: live GL viewfinder with the retro control column beside it. */
 @Composable
-fun CameraScreen(viewModel: CameraViewModel = viewModel()) {
+fun CameraScreen(viewModel: CameraViewModel = viewModel(), onEdit: () -> Unit = {}) {
     val owner = LocalLifecycleOwner.current
     val state by viewModel.state.collectAsState()
     var bindError by remember { mutableStateOf<String?>(null) }
@@ -196,6 +196,13 @@ fun CameraScreen(viewModel: CameraViewModel = viewModel()) {
                     ) { viewModel.toggleStamp() }
                 }
             }
+
+            Chip(
+                label = "EDIT GALLERY",
+                active = false,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onEdit,
+            )
 
             // Status and shutter
             Column(horizontalAlignment = Alignment.CenterHorizontally) {

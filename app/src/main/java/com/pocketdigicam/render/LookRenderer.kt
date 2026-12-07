@@ -79,6 +79,9 @@ class LookRenderer {
     private var viewfinder: EGLSurface? = null
     private var recordEgl: EGLSurface? = null
     private var recordSink: RecordFrameSink? = null
+    private var importSource: FrameSource? = null
+    private var importSettings: RenderSettings? = null
+    private val sourceMatrix = FloatArray(16)
     private var stage: RenderTarget? = null
     private var ping: RenderTarget? = null
     private var pong: RenderTarget? = null
@@ -139,15 +142,29 @@ class LookRenderer {
      * [detachRecorder] returns, so the caller may then signal end-of-stream safely.
      */
     fun attachRecorder(surface: Surface, sink: RecordFrameSink) = gl.runSync {
-        val core = egl ?: return@runSync
+        attachOutput(surface, sink, importFrom = null, importSettings = null)
+    }
+
+    /** Movie import: frames from [source] are rendered with [importSettings] into [surface]. */
+    fun attachImport(source: FrameSource, surface: Surface, importSettings: RenderSettings, sink: RecordFrameSink) =
+        gl.runSync {
+            attachOutput(surface, sink, importFrom = source, importSettings = importSettings)
+        }
+
+    private fun attachOutput(surface: Surface, sink: RecordFrameSink, importFrom: FrameSource?, importSettings: RenderSettings?) {
+        val core = egl ?: return
         recordEgl?.let { core.destroySurface(it) }
         recordEgl = core.createWindowSurface(surface)
         recordSink = sink
+        importSource = importFrom
+        this.importSettings = importSettings
     }
 
     fun detachRecorder() = gl.runSync {
         val core = egl ?: return@runSync
         recordSink = null
+        importSource = null
+        importSettings = null
         recordEgl?.let { core.destroySurface(it) }
         recordEgl = null
     }
@@ -180,21 +197,47 @@ class LookRenderer {
     /** GL thread: runs for every camera frame CameraX delivers. */
     private fun onCameraFrame() {
         val st = cameraTexture ?: return
-        val core = egl ?: return
         st.updateTexImage()
-        val vf = viewfinder
-        val rec = recordEgl
-        val sink = recordSink
-        val pts: Long? = if (rec != null && sink != null) sink.onCameraFrame(st.timestamp) else null
-        if (vf == null && pts == null) return
-
+        // While a movie is being imported the camera is ignored, so its frames never mix in.
+        if (importSource != null || egl == null) return
         st.getTransformMatrix(texMatrix)
         val input = InputTexture(
-            GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexture, texMatrix,
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexture, texMatrix.copyOf(),
             cameraWidth, cameraHeight,
         )
-        // One look pass feeds both outputs, so the viewfinder shows exactly what is recorded.
-        val out = runLook(input, settings)
+        produceFrame(input, st.timestamp, fromImport = false)
+    }
+
+    /** GL thread: a decoded frame arrived in an imported source. */
+    private fun onSourceFrame(source: FrameSource) {
+        val st = source.surfaceTexture
+        st.updateTexImage()
+        if (source !== importSource) return
+        st.getTransformMatrix(sourceMatrix)
+        val input = InputTexture(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES, source.texture, sourceMatrix.copyOf(),
+            source.width, source.height,
+        )
+        produceFrame(input, st.timestamp, fromImport = true)
+    }
+
+    /**
+     * Runs the look once and sends the result to whichever outputs are attached. The viewfinder
+     * shows camera frames only. The encoder gets everything the sink accepts, and imports always
+     * call [RecordFrameSink.onFrameWritten] so the importer can pace itself.
+     */
+    private fun produceFrame(input: InputTexture, timestampNs: Long, fromImport: Boolean) {
+        val core = egl ?: return
+        val vf = if (fromImport) null else viewfinder
+        val rec = recordEgl
+        val sink = recordSink
+        val pts: Long? = if (rec != null && sink != null) sink.onCameraFrame(timestampNs) else null
+        if (pts == null && vf == null) {
+            if (fromImport) sink?.onFrameWritten()
+            return
+        }
+
+        val out = runLook(input, if (fromImport) importSettings ?: settings else settings)
 
         if (vf != null) {
             core.makeCurrent(vf)
@@ -206,8 +249,48 @@ class LookRenderer {
             presentTo(out, core.surfaceWidth(rec), core.surfaceHeight(rec))
             core.setPresentationTimeNanos(rec, pts)
             core.swapBuffers(rec)
-            sink?.onFrameWritten()
         }
+        if (fromImport || (rec != null && pts != null)) sink?.onFrameWritten()
+    }
+
+    /**
+     * A decoder-backed input for movie import. [surface] is handed to a MediaCodec decoder.
+     * Each rendered frame triggers the importer's callback through [RecordFrameSink].
+     */
+    class FrameSource internal constructor(
+        internal val texture: Int,
+        internal val surfaceTexture: SurfaceTexture,
+    ) {
+        val surface: Surface = Surface(surfaceTexture)
+
+        @Volatile
+        internal var width = 0
+
+        @Volatile
+        internal var height = 0
+
+        /** Sets the decoded frame size. Call before the decoder starts. */
+        fun setSize(width: Int, height: Int) {
+            this.width = width
+            this.height = height
+            surfaceTexture.setDefaultBufferSize(width, height)
+        }
+    }
+
+    /** Creates a decoder input. Must be released with [releaseSource]. */
+    fun createSource(): FrameSource = gl.runSync {
+        val texture = GlUtil.createOesTexture()
+        val st = SurfaceTexture(texture)
+        val source = FrameSource(texture, st)
+        st.setOnFrameAvailableListener({ onSourceFrame(source) }, gl.handler)
+        source
+    }
+
+    fun releaseSource(source: FrameSource) = gl.runSync {
+        source.surfaceTexture.setOnFrameAvailableListener(null)
+        source.surface.release()
+        source.surfaceTexture.release()
+        GLES30.glDeleteTextures(1, intArrayOf(source.texture), 0)
     }
 
     /** Camera buffer size as set by [provideCameraSurface]. */
