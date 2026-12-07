@@ -1,11 +1,14 @@
 package com.pocketdigicam.render
 
+import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES30
 import android.util.Log
 import android.view.Surface
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -20,6 +23,8 @@ data class RenderSettings(
     val loRes: Float = 1f,
     /** Video frames get the compression-block pass and temporal soft motion. */
     val video: Boolean = false,
+    /** Date-stamp artwork (premultiplied alpha), composited bottom-right. Null for no stamp. */
+    val stamp: Bitmap? = null,
 )
 
 /**
@@ -61,7 +66,11 @@ class LookRenderer {
     private var stage: RenderTarget? = null
     private var ping: RenderTarget? = null
     private var pong: RenderTarget? = null
+    /** Holds the stamped output so the stamp never feeds back into the motion-blend history. */
+    private var scratch: RenderTarget? = null
     private var lastFinal: RenderTarget? = null
+    private var stampTexture = 0
+    private var stampSource: Bitmap? = null
     private var frame = 0
 
     /** Creates the GL context, camera texture and programs. Call once before use. */
@@ -120,8 +129,10 @@ class LookRenderer {
             cameraTexture?.release()
             cameraSurface = null
             cameraTexture = null
-            stage?.delete(); ping?.delete(); pong?.delete()
-            stage = null; ping = null; pong = null; lastFinal = null
+            stage?.delete(); ping?.delete(); pong?.delete(); scratch?.delete()
+            stage = null; ping = null; pong = null; scratch = null; lastFinal = null
+            if (stampTexture != 0) GLES30.glDeleteTextures(1, intArrayOf(stampTexture), 0)
+            stampTexture = 0; stampSource = null
             core.makeCurrentPbuffer()
             core.release()
             egl = null
@@ -211,6 +222,7 @@ class LookRenderer {
             val blockTarget = if (lookTarget === ping) checkNotNull(pong) else checkNotNull(ping)
             blockTarget.bind()
             blocks.use()
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, lookTarget.texture)
             blocks.setInt("uSrc", 0)
             blocks.setVec2("uOutSize", outW.toFloat(), outH.toFloat())
@@ -220,8 +232,90 @@ class LookRenderer {
             result = blockTarget
         }
 
+        // Motion history is the un-stamped frame.
         lastFinal = result
-        return result
+
+        // 4. date stamp: copy into scratch and composite the stamp on top
+        val stamp = s.stamp ?: return result
+        val out = checkNotNull(scratch)
+        out.bind()
+        presentProgram.use()
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, result.texture)
+        presentProgram.setInt("uTex", 0)
+        presentProgram.setVec4("uRect", 0f, 0f, 1f, 1f)
+        Quad.draw()
+        drawStamp(stamp, out)
+        return out
+    }
+
+    /** Alpha-composites the stamp bitmap bottom-right, sized from the target's height. */
+    private fun drawStamp(stamp: Bitmap, target: RenderTarget) {
+        val tex = uploadStamp(stamp)
+        val stampHeightPx = target.height * 0.055f
+        val stampWidthPx = stampHeightPx * stamp.width / stamp.height.toFloat()
+        val marginPx = target.height * 0.035f
+        // Clip space spans 2 units per axis. A W-pixel-wide quad is W/targetW of the width,
+        // so its half-extent in clip units is W/targetW. uRect's scale is that half-extent.
+        val halfW = stampWidthPx / target.width
+        val halfH = stampHeightPx / target.height
+        val cx = 1f - 2f * marginPx / target.width - halfW
+        val cy = -1f + 2f * marginPx / target.height + halfH
+
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA) // premultiplied alpha
+        presentProgram.use()
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex)
+        presentProgram.setInt("uTex", 0)
+        presentProgram.setVec4("uRect", cx, cy, halfW, halfH)
+        Quad.draw()
+        GLES30.glDisable(GLES30.GL_BLEND)
+    }
+
+    private fun uploadStamp(stamp: Bitmap): Int {
+        if (stamp === stampSource && stampTexture != 0) return stampTexture
+        if (stampTexture != 0) GLES30.glDeleteTextures(1, intArrayOf(stampTexture), 0)
+        stampTexture = GlUtil.createTexture2D(stamp.width, stamp.height)
+        android.opengl.GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, stamp)
+        stampSource = stamp
+        return stampTexture
+    }
+
+    /**
+     * Runs a still photo through the same pipeline and reads the result back as a bitmap
+     * (upright, ARGB). Blocks the caller until the GPU is done. Not for use on the GL thread.
+     */
+    fun renderStill(source: Bitmap, settings: RenderSettings): Bitmap = gl.runSync {
+        val core = checkNotNull(egl) { "start() was not called" }
+        core.makeCurrentPbuffer()
+        val tex = GlUtil.createTexture2D(source.width, source.height)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex)
+        android.opengl.GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, source, 0)
+        val input = InputTexture(GLES30.GL_TEXTURE_2D, tex, flipMatrix, source.width, source.height)
+        try {
+            val result = runLook(input, settings.copy(video = false))
+            result.bind()
+            val w = result.width
+            val h = result.height
+            val pixels = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
+            GLES30.glReadPixels(0, 0, w, h, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixels)
+            GlUtil.checkGl("glReadPixels")
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            // GL rows start at the bottom; flip while copying into the bitmap.
+            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            pixels.rewind()
+            bitmap.copyPixelsFromBuffer(pixels)
+            val flipped = Bitmap.createBitmap(
+                bitmap, 0, 0, w, h,
+                android.graphics.Matrix().apply { postScale(1f, -1f, w / 2f, h / 2f) },
+                false,
+            )
+            bitmap.recycle()
+            flipped
+        } finally {
+            GLES30.glDeleteTextures(1, intArrayOf(tex), 0)
+        }
     }
 
     /** GL thread. Draws [target] letterboxed into the viewfinder's current surface. */
@@ -243,9 +337,10 @@ class LookRenderer {
         val stageW = max(16, (outW * loRes).roundToInt())
         val stageH = max(16, (outH * loRes).roundToInt())
         if (ping?.width != outW || ping?.height != outH) {
-            ping?.delete(); pong?.delete()
+            ping?.delete(); pong?.delete(); scratch?.delete()
             ping = RenderTarget(outW, outH)
             pong = RenderTarget(outW, outH)
+            scratch = RenderTarget(outW, outH)
             lastFinal = null
         }
         if (stage?.width != stageW || stage?.height != stageH) {
