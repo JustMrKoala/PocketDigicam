@@ -3,8 +3,7 @@ package com.pocketdigicam.render
 /** GLSL sources. The vertex shader places a quad; fragment shaders do the per-pixel work. */
 object Shaders {
     /** Shared vertex shader. uRect = (offsetX, offsetY, scaleX, scaleY) in clip space. */
-    const val VERTEX = """
-#version 300 es
+    const val VERTEX = """#version 300 es
 layout(location = 0) in vec2 aPos;
 layout(location = 1) in vec2 aUv;
 uniform vec4 uRect;
@@ -15,17 +14,257 @@ void main() {
 }
 """
 
-    /** Draws the camera's external texture unmodified. Used by the milestone-1 passthrough. */
-    const val PASSTHROUGH_OES = """
-#version 300 es
-#extension GL_OES_EGL_image_external_essl3 : require
+    /**
+     * Step 1: downscale. A 2x2 box average over the source, sampled through the crop window
+     * (digital zoom and aspect-fit). Works on camera frames (external OES) and on bitmaps.
+     */
+    private const val RESAMPLE_BODY = """
 precision highp float;
 in vec2 vUv;
-uniform samplerExternalOES uTex;
 uniform mat4 uTexMatrix;
+uniform vec4 uCrop;
+uniform vec2 uTap;
+out vec4 fragColor;
+vec2 src(vec2 p) { return (uTexMatrix * vec4(p, 0.0, 1.0)).xy; }
+void main() {
+    vec2 base = uCrop.xy + vUv * uCrop.zw;
+    vec3 c = vec3(0.0);
+    c += SAMPLE(src(base + vec2(-uTap.x, -uTap.y))).rgb;
+    c += SAMPLE(src(base + vec2( uTap.x, -uTap.y))).rgb;
+    c += SAMPLE(src(base + vec2(-uTap.x,  uTap.y))).rgb;
+    c += SAMPLE(src(base + vec2( uTap.x,  uTap.y))).rgb;
+    fragColor = vec4(c * 0.25, 1.0);
+}
+"""
+
+    const val RESAMPLE_OES = """#version 300 es
+#extension GL_OES_EGL_image_external_essl3 : require
+#define SAMPLE(uv) texture(uTex, uv)
+uniform samplerExternalOES uTex;
+""" + RESAMPLE_BODY
+
+    const val RESAMPLE_2D = """#version 300 es
+#define SAMPLE(uv) texture(uTex, uv)
+uniform sampler2D uTex;
+""" + RESAMPLE_BODY
+
+    /**
+     * Steps 2–7 and the flash simulation, applied to the downscaled frame in one pass.
+     * Everything is in display-referred 0..1 RGB. Neighbourhood effects use the downscaled
+     * texel size, so the look scales with output resolution.
+     */
+    const val LOOK = """#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform sampler2D uSrc;
+uniform sampler2D uPrev;
+uniform vec2 uSrcTexel;
+uniform float uNoiseScale;
+uniform float uFrame;
+uniform float uPrevMix;
+
+uniform float uSaturation;
+uniform float uContrast;
+uniform float uExposureEv;
+uniform float uWbWarmth;
+uniform float uRedOrange;
+uniform float uBlueCyan;
+uniform float uGreenYellow;
+uniform float uClipGain;
+uniform float uShadowCrush;
+
+uniform float uBloomThreshold;
+uniform float uBloomAmount;
+uniform float uBloomRadius;
+uniform float uSmearAmount;
+uniform float uSmearLength;
+
+uniform float uChromaNoise;
+uniform float uChromaNoiseShadow;
+uniform float uLumaNoise;
+
+uniform float uSharpen;
+uniform float uSoftness;
+uniform float uVignette;
+uniform float uChromaAb;
+
+uniform float uFlashSim;
+uniform float uFlashRadius;
+
+// Cheap hash in [0,1); Dave Hoskins' hash without sin(), so it is stable on mobile GPUs.
+float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
+void main() {
+    vec2 uv = vUv;
+    vec2 d = uv - 0.5;
+    // Distance in units of frame height (4:3 frame: x is scaled by 4/3). 0 at centre.
+    vec2 dh = d * vec2(1.3333, 1.0);
+    float rn = length(dh) / 0.8333;            // 1.0 at the corners
+    vec2 ht = vec2(0.75, 1.0);                 // uv offset of one height unit
+
+    // --- step 7a: chromatic aberration, growing toward the corners ---
+    vec2 ca = d * uChromaAb * rn * rn;
+    vec3 base;
+    base.r = texture(uSrc, uv + ca).r;
+    base.g = texture(uSrc, uv).g;
+    base.b = texture(uSrc, uv - ca).b;
+
+    // --- step 6: over-sharpen (halos) then cheap-lens softness ---
+    vec2 tx = uSrcTexel;
+    vec3 near4 = texture(uSrc, uv + vec2(tx.x, 0.0)).rgb
+               + texture(uSrc, uv - vec2(tx.x, 0.0)).rgb
+               + texture(uSrc, uv + vec2(0.0, tx.y)).rgb
+               + texture(uSrc, uv - vec2(0.0, tx.y)).rgb;
+    vec3 blur1 = near4 * 0.25;
+    vec3 wide4 = texture(uSrc, uv + tx * 1.6).rgb
+               + texture(uSrc, uv - tx * 1.6).rgb
+               + texture(uSrc, uv + vec2(tx.x, -tx.y) * 1.6).rgb
+               + texture(uSrc, uv + vec2(-tx.x, tx.y) * 1.6).rgb;
+    vec3 blurWide = wide4 * 0.25;
+    vec3 col = base + (base - blur1) * uSharpen;
+    col = mix(col, mix(blur1, blurWide, 0.5), uSoftness * 0.5);
+
+    // --- step 4: bloom (radial, bright pixels only) and vertical smear (both directions) ---
+    vec3 bloom = vec3(0.0);
+    for (int ring = 1; ring <= 2; ring++) {
+        float rr = uBloomRadius * float(ring);
+        for (int k = 0; k < 8; k++) {
+            float ang = float(k) * 0.785398 + float(ring) * 0.3927;
+            vec2 o = vec2(cos(ang), sin(ang)) * rr * ht;
+            bloom += max(texture(uSrc, uv + o).rgb - uBloomThreshold, 0.0);
+        }
+    }
+    bloom *= uBloomAmount / 16.0;
+
+    vec3 smear = vec3(0.0);
+    float stepY = uSmearLength / 8.0;
+    for (int i = 1; i <= 8; i++) {
+        float w = 1.0 - float(i) / 9.0;
+        float oy = float(i) * stepY;
+        vec3 a = texture(uSrc, uv + vec2(0.0, oy)).rgb;
+        vec3 b = texture(uSrc, uv - vec2(0.0, oy)).rgb;
+        smear += (max(a - uBloomThreshold, 0.0) + max(b - uBloomThreshold, 0.0)) * w;
+    }
+    smear *= uSmearAmount / 8.0;
+
+    col += bloom + smear;
+
+    // --- step 2: imperfect auto white balance and CCD colour bias ---
+    col *= exp2(uExposureEv);
+    col *= vec3(1.0 + 0.10 * uWbWarmth, 1.0, 1.0 - 0.10 * uWbWarmth);
+
+    // --- flash simulation: lit subject, fast falloff, flat and cold ---
+    if (uFlashSim > 0.0) {
+        float subj = 1.0 - smoothstep(uFlashRadius * 0.6, uFlashRadius, length(dh));
+        col *= mix(1.0, 1.0 + 0.6 * uFlashSim, subj);
+        col *= mix(1.0, 0.55, uFlashSim * (1.0 - subj));
+        col = mix(col, 0.5 + (col - 0.5) * 0.7, uFlashSim);
+        col = mix(col, vec3(0.92, 0.96, 1.0) * (0.9 + 0.1 * luma(col)), uFlashSim * 0.25);
+        col += uFlashSim * 0.12 * subj;
+    }
+
+    float l = luma(col);
+    col = mix(vec3(l), col, uSaturation);
+
+    float redness = clamp((col.r - max(col.g, col.b)) * 2.0, 0.0, 1.0);
+    col.r *= 1.0 + uRedOrange * redness * 0.18;
+    col.g *= 1.0 + uRedOrange * redness * 0.06;
+
+    float blueness = clamp((col.b - max(col.r, col.g)) * 2.5, 0.0, 1.0);
+    col.g += uBlueCyan * blueness * 0.05;
+    col.b *= 1.0 - uBlueCyan * blueness * 0.04;
+
+    float greenness = clamp((col.g - max(col.r, col.b)) * 2.0, 0.0, 1.0);
+    col.r += uGreenYellow * greenness * 0.07;
+    col.b *= 1.0 - uGreenYellow * greenness * 0.12;
+
+    col = (col - 0.5) * uContrast + 0.5;
+
+    // --- step 3: low dynamic range. Highlights clip hard, shadows crush to black ---
+    col *= uClipGain;
+    col = clamp((col - uShadowCrush) / (1.0 - uShadowCrush), 0.0, 1.0);
+
+    // --- temporal soft motion (video): blend with last frame ---
+    if (uPrevMix > 0.0) {
+        col = mix(col, texture(uPrev, uv).rgb, uPrevMix);
+    }
+
+    // --- step 5: sensor noise. Chroma noise dominates, and grows in shadows ---
+    vec2 np = floor(gl_FragCoord.xy / uNoiseScale);
+    vec2 seed = uFrame * vec2(17.0, 31.0);
+    float n1 = hash12(np + seed) - 0.5;
+    float n2 = hash12(np * 1.37 + 91.7 + seed.yx) - 0.5;
+    float n3 = hash12(np * 0.73 + 13.1 + seed * 0.5) - 0.5;
+    float y0 = luma(col);
+    float shadowBoost = 1.0 + uChromaNoiseShadow * pow(1.0 - clamp(y0, 0.0, 1.0), 2.0);
+    vec2 cbcr = vec2(-0.1687 * col.r - 0.3313 * col.g + 0.5 * col.b,
+                      0.5 * col.r - 0.4187 * col.g - 0.0813 * col.b);
+    cbcr += vec2(n1, n2) * uChromaNoise * shadowBoost;
+    float y1 = y0 + n3 * uLumaNoise;
+    col = vec3(y1 + 1.402 * cbcr.y,
+               y1 - 0.344136 * cbcr.x - 0.714136 * cbcr.y,
+               y1 + 1.772 * cbcr.x);
+
+    // --- step 7b: light vignette ---
+    col *= 1.0 - uVignette * smoothstep(0.2, 1.1, rn);
+
+    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+"""
+
+    /**
+     * Video-only compression look. Each 8x8 block is flattened toward its centre sample,
+     * with the chroma of the block pulled to one value, the way a real encoder smears detail.
+     */
+    const val BLOCKS = """#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+uniform sampler2D uSrc;
+uniform vec2 uOutSize;
+uniform float uBlockiness;
+uniform float uFrame;
+
+float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+void main() {
+    vec2 px = vUv * uOutSize;
+    vec2 cell = floor(px / 8.0);
+    vec2 centre = (cell * 8.0 + 4.0) / uOutSize;
+    vec3 here = texture(uSrc, vUv).rgb;
+    vec3 blk = texture(uSrc, centre).rgb;
+    float yHere = dot(here, vec3(0.299, 0.587, 0.114));
+    float yBlk = dot(blk, vec3(0.299, 0.587, 0.114));
+    // Flatten luma toward the block mean and quantise the chroma offset per block.
+    float y = mix(yHere, yBlk, uBlockiness * 0.6);
+    vec3 chroma = here - vec3(yHere);
+    vec3 blkChroma = blk - vec3(yBlk);
+    float q = hash12(cell + uFrame * 0.37) - 0.5;
+    chroma = mix(chroma, blkChroma + q * 0.03 * uBlockiness, uBlockiness * 0.7);
+    fragColor = vec4(clamp(vec3(y) + chroma, 0.0, 1.0), 1.0);
+}
+"""
+
+    /** Presents a 2D texture into the current framebuffer with a clip-space rectangle. */
+    const val PRESENT_2D = """#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uTex;
 out vec4 fragColor;
 void main() {
-    fragColor = texture(uTex, (uTexMatrix * vec4(vUv, 0.0, 1.0)).xy);
+    fragColor = texture(uTex, vUv);
 }
 """
 }

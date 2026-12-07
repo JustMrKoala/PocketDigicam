@@ -6,26 +6,65 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES30
 import android.util.Log
 import android.view.Surface
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/** Everything the pipeline needs for one frame. Replaced atomically by the UI thread. */
+data class RenderSettings(
+    val look: LookParams = LookParams(),
+    val outWidth: Int = 640,
+    val outHeight: Int = 480,
+    /** Digital zoom step: 1, 2 or 4. Crops the source, like an old camera's zoom. */
+    val zoom: Int = 1,
+    /** Below 1 the input is resampled to a smaller stage first, which blurs and blocks it. */
+    val loRes: Float = 1f,
+    /** Video frames get the compression-block pass and temporal soft motion. */
+    val video: Boolean = false,
+)
 
 /**
- * Owns the GL context and the camera input texture. All methods are safe to call from the
- * main thread; work is marshalled to [gl].
+ * Owns the GL context, the camera input texture and the look pipeline. Public methods are
+ * safe to call from any thread; GL work runs on [gl].
  *
- * Milestone 1: camera frames are drawn straight to the viewfinder. The look passes are added
- * in milestone 2 between the camera texture and the presentation step.
+ * Pipeline per frame:
+ *   1. resample  camera/bitmap → stage (box-filtered, cropped for zoom, optional lo-res)
+ *   2. look      stage → ping/pong (all CCD effects, see Shaders.LOOK)
+ *   3. blocks    (video only) → ping/pong
+ *   4. present   final → each output surface, letterboxed
  */
 class LookRenderer {
     private val gl = GlThread("PocketDigicam-GL")
+
+    /** Read on the GL thread once per frame. Assign a new copy to change the look live. */
+    @Volatile
+    var settings: RenderSettings = RenderSettings()
 
     private var egl: EglCore? = null
     private var oesTexture = 0
     private var cameraTexture: SurfaceTexture? = null
     private var cameraSurface: Surface? = null
-    private var passthrough: GlProgram? = null
-    private var viewfinder: EGLSurface? = null
     private val texMatrix = FloatArray(16)
+    private val flipMatrix = floatArrayOf(
+        1f, 0f, 0f, 0f,
+        0f, -1f, 0f, 0f,
+        0f, 0f, 1f, 0f,
+        0f, 1f, 0f, 1f,
+    )
 
-    /** Creates the GL context and camera texture. Must be called once before use. */
+    private lateinit var resampleOes: GlProgram
+    private lateinit var resample2d: GlProgram
+    private lateinit var look: GlProgram
+    private lateinit var blocks: GlProgram
+    private lateinit var presentProgram: GlProgram
+
+    private var viewfinder: EGLSurface? = null
+    private var stage: RenderTarget? = null
+    private var ping: RenderTarget? = null
+    private var pong: RenderTarget? = null
+    private var lastFinal: RenderTarget? = null
+    private var frame = 0
+
+    /** Creates the GL context, camera texture and programs. Call once before use. */
     fun start() = gl.runSync {
         val core = EglCore()
         egl = core
@@ -36,7 +75,11 @@ class LookRenderer {
         st.setOnFrameAvailableListener({ onCameraFrame() }, gl.handler)
         cameraTexture = st
         cameraSurface = Surface(st)
-        passthrough = GlProgram(Shaders.VERTEX, Shaders.PASSTHROUGH_OES)
+        resampleOes = GlProgram(Shaders.VERTEX, Shaders.RESAMPLE_OES)
+        resample2d = GlProgram(Shaders.VERTEX, Shaders.RESAMPLE_2D)
+        look = GlProgram(Shaders.VERTEX, Shaders.LOOK)
+        blocks = GlProgram(Shaders.VERTEX, Shaders.BLOCKS)
+        presentProgram = GlProgram(Shaders.VERTEX, Shaders.PRESENT_2D)
         GlUtil.checkGl("LookRenderer.start")
     }
 
@@ -46,6 +89,8 @@ class LookRenderer {
      */
     fun provideCameraSurface(width: Int, height: Int): Surface = gl.runSync {
         cameraTexture?.setDefaultBufferSize(width, height)
+        cameraWidth = width
+        cameraHeight = height
         checkNotNull(cameraSurface) { "start() was not called" }
     }
 
@@ -70,12 +115,13 @@ class LookRenderer {
             val core = egl ?: return@runSync
             viewfinder?.let { core.destroySurface(it) }
             viewfinder = null
-            passthrough?.release()
             cameraTexture?.setOnFrameAvailableListener(null)
             cameraSurface?.release()
             cameraTexture?.release()
             cameraSurface = null
             cameraTexture = null
+            stage?.delete(); ping?.delete(); pong?.delete()
+            stage = null; ping = null; pong = null; lastFinal = null
             core.makeCurrentPbuffer()
             core.release()
             egl = null
@@ -83,7 +129,7 @@ class LookRenderer {
         gl.quit()
     }
 
-    /** Runs on the GL thread every time CameraX delivers a frame. */
+    /** GL thread: runs for every camera frame CameraX delivers. */
     private fun onCameraFrame() {
         val st = cameraTexture ?: return
         val core = egl ?: return
@@ -91,29 +137,136 @@ class LookRenderer {
         val vf = viewfinder ?: return
         st.getTransformMatrix(texMatrix)
 
-        core.makeCurrent(vf)
-        val w = core.surfaceWidth(vf)
-        val h = core.surfaceHeight(vf)
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-        GLES30.glViewport(0, 0, w, h)
-        GLES30.glClearColor(0f, 0f, 0f, 1f)
-        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+        val s = settings
+        val input = InputTexture(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexture, texMatrix,
+            cameraWidth, cameraHeight,
+        )
+        val out = runLook(input, s)
 
-        val program = passthrough ?: return
+        core.makeCurrent(vf)
+        presentTo(out, core.surfaceWidth(vf), core.surfaceHeight(vf))
+        core.swapBuffers(vf)
+    }
+
+    /** Camera buffer size as set by [provideCameraSurface]. */
+    @Volatile
+    private var cameraWidth = 1280
+
+    @Volatile
+    private var cameraHeight = 960
+
+    private class InputTexture(
+        val target: Int,
+        val texture: Int,
+        val matrix: FloatArray,
+        val width: Int,
+        val height: Int,
+    )
+
+    /** GL thread. Runs passes 1–3 and returns the final target. */
+    private fun runLook(input: InputTexture, s: RenderSettings): RenderTarget {
+        val outW = s.outWidth
+        val outH = s.outHeight
+        ensureTargets(outW, outH, s.loRes)
+        val stageTarget = checkNotNull(stage)
+
+        // 1. resample into the stage
+        stageTarget.bind()
+        val program = if (input.target == GLES11Ext.GL_TEXTURE_EXTERNAL_OES) resampleOes else resample2d
         program.use()
-        val rect = fitRect(w, h, 4f / 3f)
-        program.setVec4("uRect", rect[0], rect[1], rect[2], rect[3])
-        program.setMat4("uTexMatrix", texMatrix)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexture)
+        GLES30.glBindTexture(input.target, input.texture)
         program.setInt("uTex", 0)
+        program.setMat4("uTexMatrix", input.matrix)
+        val crop = cropWindow(input.width, input.height, outW.toFloat() / outH, s.zoom)
+        program.setVec4("uCrop", crop[0], crop[1], crop[2], crop[3])
+        // One output pixel spans crop[2]/stageW of the source; the 2x2 taps sit at ±1/4 of that.
+        program.setVec2("uTap", 0.25f * crop[2] / stageTarget.width, 0.25f * crop[3] / stageTarget.height)
         Quad.draw()
 
-        core.swapBuffers(vf)
+        // 2. look from stage into whichever of ping/pong is not last frame's output
+        val prev = lastFinal?.takeIf { it.width == outW && it.height == outH }
+        val lookTarget = if (prev === ping) checkNotNull(pong) else checkNotNull(ping)
+        lookTarget.bind()
+        look.use()
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, stageTarget.texture)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, (prev ?: stageTarget).texture)
+        look.setInt("uSrc", 0)
+        look.setInt("uPrev", 1)
+        look.setVec2("uSrcTexel", 1f / stageTarget.width, 1f / stageTarget.height)
+        look.setFloat("uNoiseScale", max(outH / 480f, 1f))
+        look.setFloat("uFrame", (frame++ % 100_000).toFloat())
+        look.setFloat("uPrevMix", if (s.video && prev != null) s.look[Look.MOTION_SOFT] else 0f)
+        applyLookUniforms(look, s.look)
+        Quad.draw()
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+
+        var result = lookTarget
+
+        // 3. compression blocks (video only)
+        if (s.video && s.look[Look.BLOCKINESS] > 0f) {
+            val blockTarget = if (lookTarget === ping) checkNotNull(pong) else checkNotNull(ping)
+            blockTarget.bind()
+            blocks.use()
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, lookTarget.texture)
+            blocks.setInt("uSrc", 0)
+            blocks.setVec2("uOutSize", outW.toFloat(), outH.toFloat())
+            blocks.setFloat("uBlockiness", s.look[Look.BLOCKINESS])
+            blocks.setFloat("uFrame", frame.toFloat())
+            Quad.draw()
+            result = blockTarget
+        }
+
+        lastFinal = result
+        return result
+    }
+
+    /** GL thread. Draws [target] letterboxed into the viewfinder's current surface. */
+    private fun presentTo(target: RenderTarget, width: Int, height: Int) {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glViewport(0, 0, width, height)
+        GLES30.glClearColor(0f, 0f, 0f, 1f)
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+        presentProgram.use()
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, target.texture)
+        presentProgram.setInt("uTex", 0)
+        val rect = fitRect(width, height, target.width.toFloat() / target.height)
+        presentProgram.setVec4("uRect", rect[0], rect[1], rect[2], rect[3])
+        Quad.draw()
+    }
+
+    private fun ensureTargets(outW: Int, outH: Int, loRes: Float) {
+        val stageW = max(16, (outW * loRes).roundToInt())
+        val stageH = max(16, (outH * loRes).roundToInt())
+        if (ping?.width != outW || ping?.height != outH) {
+            ping?.delete(); pong?.delete()
+            ping = RenderTarget(outW, outH)
+            pong = RenderTarget(outW, outH)
+            lastFinal = null
+        }
+        if (stage?.width != stageW || stage?.height != stageH) {
+            stage?.delete()
+            stage = RenderTarget(stageW, stageH)
+        }
+    }
+
+    private fun applyLookUniforms(program: GlProgram, params: LookParams) {
+        for (p in Look.entries) {
+            program.setFloat(UNIFORM_NAMES[p.index], params[p])
+        }
     }
 
     companion object {
         private const val TAG = "LookRenderer"
+
+        /** "exposureEv" → "uExposureEv", matching the uniform names in Shaders.LOOK. */
+        private val UNIFORM_NAMES: Array<String> = Array(Look.count) { i ->
+            "u" + Look.entries[i].key.replaceFirstChar { it.uppercaseChar() }
+        }
 
         /**
          * Clip-space rectangle that fits a [contentAspect] frame inside a w×h surface with
@@ -126,6 +279,24 @@ class LookRenderer {
             } else {
                 floatArrayOf(0f, 0f, 1f, viewAspect / contentAspect)
             }
+        }
+
+        /**
+         * Source window (in source uv) that fills an outAspect frame, centred, at the given
+         * digital zoom. Returns (originX, originY, sizeX, sizeY).
+         */
+        fun cropWindow(srcW: Int, srcH: Int, outAspect: Float, zoom: Int): FloatArray {
+            val srcAspect = srcW.toFloat() / srcH.toFloat()
+            var cw: Float
+            var ch: Float
+            if (srcAspect > outAspect) {
+                ch = 1f; cw = outAspect / srcAspect
+            } else {
+                cw = 1f; ch = srcAspect / outAspect
+            }
+            cw /= zoom
+            ch /= zoom
+            return floatArrayOf(0.5f - cw / 2f, 0.5f - ch / 2f, cw, ch)
         }
     }
 }
