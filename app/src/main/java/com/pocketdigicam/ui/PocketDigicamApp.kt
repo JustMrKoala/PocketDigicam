@@ -45,6 +45,11 @@ fun PocketDigicamApp() {
         micOk = result[Manifest.permission.RECORD_AUDIO] == true
     }
 
+    if (cameraOk) {
+        CameraScreen()
+        return
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -53,20 +58,13 @@ fun PocketDigicamApp() {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (cameraOk) {
-            Text(
-                text = if (micOk) "Camera and microphone ready." else "Camera ready. Video will be silent without the microphone.",
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Text(text = "Viewfinder arrives in milestone 1.", color = MaterialTheme.colorScheme.onBackground)
-        } else {
-            Text(
-                text = "PocketDigicam needs the camera to take pictures and video.",
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Button(onClick = { launcher.launch(RequiredPermissions) }) {
-                Text("Grant permissions")
-            }
+        Text(
+            text = "PocketDigicam needs the camera to take pictures and video." +
+                if (micOk) "" else " The microphone is optional and only used for video sound.",
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Button(onClick = { launcher.launch(RequiredPermissions) }) {
+            Text("Grant permissions")
         }
     }
 }
