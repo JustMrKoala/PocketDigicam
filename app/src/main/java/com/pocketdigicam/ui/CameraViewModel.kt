@@ -11,10 +11,11 @@ import androidx.lifecycle.viewModelScope
 import com.pocketdigicam.camera.CameraController
 import com.pocketdigicam.camera.FlashMode
 import com.pocketdigicam.camera.MediaSaver
+import com.pocketdigicam.camera.Presets
+import com.pocketdigicam.camera.resolve
 import com.pocketdigicam.render.DateStampRenderer
 import com.pocketdigicam.render.DateStampText
 import com.pocketdigicam.render.Look
-import com.pocketdigicam.render.LookParams
 import com.pocketdigicam.render.LookRenderer
 import com.pocketdigicam.render.RenderSettings
 import kotlinx.coroutines.Job
@@ -28,18 +29,31 @@ import java.util.Calendar
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
+/** Digital zoom steps, shown as 1x, 2x and 4x like an early digicam's zoom. */
+val ZoomSteps = intArrayOf(1, 2, 4)
+
 data class CameraUiState(
+    val presetIndex: Int = 0,
+    /** 0 = neutral, 1 = preset as designed, up to 1.5. */
+    val intensity: Float = 1f,
+    val loRes: Boolean = false,
+    val zoom: Int = 1,
     val flash: FlashMode = FlashMode.OFF,
     val hasFlash: Boolean = false,
-    val stampOn: Boolean = true,
+    val stampOn: Boolean = Presets.all[0].stampByDefault,
     val busy: Boolean = false,
     val lastSaved: String? = null,
     val message: String? = null,
-)
+) {
+    val preset get() = Presets.all[presetIndex]
+}
 
 /**
  * Owns the GL renderer, the camera binding and the capture flow for the camera screen.
  * Survives configuration changes, so rotation never restarts the GL context.
+ *
+ * Every visible setting lives in [CameraUiState]. [renderSettings] derives the GPU settings
+ * from it, so the viewfinder and the still always match.
  */
 class CameraViewModel(application: Application) : AndroidViewModel(application) {
     val renderer = LookRenderer().also { it.start() }
@@ -69,6 +83,33 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         camera.bind(owner)
         _state.update { it.copy(hasFlash = camera.hasFlash) }
         camera.setFlashMode(_state.value.flash)
+        refreshLive()
+    }
+
+    fun selectPreset(delta: Int) {
+        val count = Presets.all.size
+        _state.update { s ->
+            val index = ((s.presetIndex + delta) % count + count) % count
+            s.copy(presetIndex = index, stampOn = Presets.all[index].stampByDefault)
+        }
+        refreshLive()
+    }
+
+    fun setIntensity(value: Float) {
+        _state.update { it.copy(intensity = value.coerceIn(0f, 1.5f)) }
+        refreshLive()
+    }
+
+    fun toggleLoRes() {
+        _state.update { it.copy(loRes = !it.loRes) }
+        refreshLive()
+    }
+
+    fun cycleZoom() {
+        _state.update { s ->
+            val next = ZoomSteps[(ZoomSteps.indexOf(s.zoom) + 1) % ZoomSteps.size]
+            s.copy(zoom = next)
+        }
         refreshLive()
     }
 
@@ -117,13 +158,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             image.close()
         }
         try {
+            val s = _state.value
+            val resolved = s.preset.resolve(s.intensity, s.loRes)
             val source = decodeUpright(bytes, rotation)
             val still = try {
-                renderer.renderStill(source, stillSettings())
+                renderer.renderStill(
+                    source,
+                    renderSettings(s, s.preset.photoWidth, s.preset.photoHeight),
+                )
             } finally {
                 source.recycle()
             }
-            val saved = saver.saveJpeg(still, JPEG_QUALITY)
+            val saved = saver.saveJpeg(still, resolved.jpegQuality)
             still.recycle()
             _state.update { it.copy(busy = false, lastSaved = saved.name) }
         } catch (e: Exception) {
@@ -141,24 +187,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             .also { decoded.recycle() }
     }
 
-    private fun stillSettings(): RenderSettings {
-        val s = _state.value
-        return RenderSettings(
-            look = lookFor(s.flash),
-            outWidth = PHOTO_WIDTH,
-            outHeight = PHOTO_HEIGHT,
-            stamp = if (s.stampOn) currentStamp() else null,
-        )
-    }
-
     /** Pushes the current state to the live viewfinder. */
     private fun refreshLive() {
         val s = _state.value
-        renderer.settings = RenderSettings(
-            look = lookFor(s.flash),
-            outWidth = VIEWFINDER_WIDTH,
-            outHeight = VIEWFINDER_HEIGHT,
+        renderer.settings = renderSettings(s, VIEWFINDER_WIDTH, VIEWFINDER_HEIGHT)
+    }
+
+    /** GPU settings for the given output size, derived from one state snapshot. */
+    private fun renderSettings(s: CameraUiState, width: Int, height: Int): RenderSettings {
+        val resolved = s.preset.resolve(s.intensity, s.loRes)
+        val flashStrength = if (s.flash == FlashMode.OFF) 0f else s.preset.flashStrength
+        return RenderSettings(
+            look = resolved.look.with(Look.FLASH_SIM, flashStrength),
+            outWidth = width,
+            outHeight = height,
+            zoom = s.zoom,
+            loRes = resolved.loResFactor,
             stamp = if (s.stampOn) currentStamp() else null,
+            stampScale = s.preset.stampScale,
         )
     }
 
@@ -172,16 +218,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         return checkNotNull(stampBitmap)
     }
 
-    private fun lookFor(flash: FlashMode): LookParams =
-        LookParams().with(Look.FLASH_SIM, if (flash == FlashMode.OFF) 0f else FLASH_SIM_STRENGTH)
-
     private companion object {
         const val VIEWFINDER_WIDTH = 640
         const val VIEWFINDER_HEIGHT = 480
-        const val PHOTO_WIDTH = 1600
-        const val PHOTO_HEIGHT = 1200
-        const val JPEG_QUALITY = 70
         const val STAMP_DIGIT_PX = 40
-        const val FLASH_SIM_STRENGTH = 0.8f
     }
 }

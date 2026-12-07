@@ -25,6 +25,8 @@ data class RenderSettings(
     val video: Boolean = false,
     /** Date-stamp artwork (premultiplied alpha), composited bottom-right. Null for no stamp. */
     val stamp: Bitmap? = null,
+    /** Multiplies the stamp's size. */
+    val stampScale: Float = 1f,
 )
 
 /**
@@ -245,14 +247,14 @@ class LookRenderer {
         presentProgram.setInt("uTex", 0)
         presentProgram.setVec4("uRect", 0f, 0f, 1f, 1f)
         Quad.draw()
-        drawStamp(stamp, out)
+        drawStamp(stamp, out, s.stampScale)
         return out
     }
 
     /** Alpha-composites the stamp bitmap bottom-right, sized from the target's height. */
-    private fun drawStamp(stamp: Bitmap, target: RenderTarget) {
+    private fun drawStamp(stamp: Bitmap, target: RenderTarget, scale: Float) {
         val tex = uploadStamp(stamp)
-        val stampHeightPx = target.height * 0.055f
+        val stampHeightPx = target.height * 0.055f * scale
         val stampWidthPx = stampHeightPx * stamp.width / stamp.height.toFloat()
         val marginPx = target.height * 0.035f
         // Clip space spans 2 units per axis. A W-pixel-wide quad is W/targetW of the width,
