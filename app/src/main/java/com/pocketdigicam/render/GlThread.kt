@@ -16,6 +16,7 @@ class GlThread(name: String) {
     /** Runs [block] on the GL thread and waits for its result. Rethrows any exception. */
     fun <T> runSync(block: () -> T): T {
         if (Thread.currentThread() === thread.looper.thread) return block()
+        check(thread.isAlive) { "GL thread has stopped" }
         val latch = CountDownLatch(1)
         var result: T? = null
         var error: Throwable? = null

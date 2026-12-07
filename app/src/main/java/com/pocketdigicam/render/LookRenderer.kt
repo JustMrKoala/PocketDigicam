@@ -30,6 +30,18 @@ data class RenderSettings(
 )
 
 /**
+ * Called on the GL thread for every camera frame while a recorder is attached.
+ * The recorder decides timing; the renderer only obeys.
+ */
+interface RecordFrameSink {
+    /** Presentation time in ns for this camera frame, or null to skip it. */
+    fun onCameraFrame(cameraTimestampNs: Long): Long?
+
+    /** Called after the frame has been swapped into the encoder's input surface. */
+    fun onFrameWritten()
+}
+
+/**
  * Owns the GL context, the camera input texture and the look pipeline. Public methods are
  * safe to call from any thread; GL work runs on [gl].
  *
@@ -65,6 +77,8 @@ class LookRenderer {
     private lateinit var presentProgram: GlProgram
 
     private var viewfinder: EGLSurface? = null
+    private var recordEgl: EGLSurface? = null
+    private var recordSink: RecordFrameSink? = null
     private var stage: RenderTarget? = null
     private var ping: RenderTarget? = null
     private var pong: RenderTarget? = null
@@ -120,12 +134,33 @@ class LookRenderer {
         }
     }
 
+    /**
+     * Routes every frame into the encoder's input surface. The GL thread stops writing when
+     * [detachRecorder] returns, so the caller may then signal end-of-stream safely.
+     */
+    fun attachRecorder(surface: Surface, sink: RecordFrameSink) = gl.runSync {
+        val core = egl ?: return@runSync
+        recordEgl?.let { core.destroySurface(it) }
+        recordEgl = core.createWindowSurface(surface)
+        recordSink = sink
+    }
+
+    fun detachRecorder() = gl.runSync {
+        val core = egl ?: return@runSync
+        recordSink = null
+        recordEgl?.let { core.destroySurface(it) }
+        recordEgl = null
+    }
+
     /** Stops the GL thread and frees everything it owns. */
     fun release() {
         gl.runSync {
             val core = egl ?: return@runSync
             viewfinder?.let { core.destroySurface(it) }
             viewfinder = null
+            recordEgl?.let { core.destroySurface(it) }
+            recordEgl = null
+            recordSink = null
             cameraTexture?.setOnFrameAvailableListener(null)
             cameraSurface?.release()
             cameraTexture?.release()
@@ -147,19 +182,32 @@ class LookRenderer {
         val st = cameraTexture ?: return
         val core = egl ?: return
         st.updateTexImage()
-        val vf = viewfinder ?: return
-        st.getTransformMatrix(texMatrix)
+        val vf = viewfinder
+        val rec = recordEgl
+        val sink = recordSink
+        val pts: Long? = if (rec != null && sink != null) sink.onCameraFrame(st.timestamp) else null
+        if (vf == null && pts == null) return
 
-        val s = settings
+        st.getTransformMatrix(texMatrix)
         val input = InputTexture(
             GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexture, texMatrix,
             cameraWidth, cameraHeight,
         )
-        val out = runLook(input, s)
+        // One look pass feeds both outputs, so the viewfinder shows exactly what is recorded.
+        val out = runLook(input, settings)
 
-        core.makeCurrent(vf)
-        presentTo(out, core.surfaceWidth(vf), core.surfaceHeight(vf))
-        core.swapBuffers(vf)
+        if (vf != null) {
+            core.makeCurrent(vf)
+            presentTo(out, core.surfaceWidth(vf), core.surfaceHeight(vf))
+            core.swapBuffers(vf)
+        }
+        if (rec != null && pts != null) {
+            core.makeCurrent(rec)
+            presentTo(out, core.surfaceWidth(rec), core.surfaceHeight(rec))
+            core.setPresentationTimeNanos(rec, pts)
+            core.swapBuffers(rec)
+            sink?.onFrameWritten()
+        }
     }
 
     /** Camera buffer size as set by [provideCameraSurface]. */
