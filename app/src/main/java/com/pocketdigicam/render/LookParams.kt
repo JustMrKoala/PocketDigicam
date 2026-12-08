@@ -61,11 +61,13 @@ enum class Look(
     /** Greenish shadows and creamy highlights, like old home video. */
     DREAM_TONE("dreamTone", 0f, 1f, 0f, 0f),
 
-    // --- light streaks (dirty or scratched lens) ---
-    /** Long thin flares through bright points, crossing at a shallow angle. */
+    // --- light streaks (fine scratches or a wiped smear on the lens window) ---
+    /** Share of a light's energy diffracted into thin flares, crossing at a shallow angle. */
     STREAK("streak", 0f, 1.5f, 0f, 0f),
-    /** Reach of each streak, in frame heights. */
+    /** Reach of each flare, in frame heights. */
     STREAK_LENGTH("streakLength", 0.1f, 1.2f, 0.5f, 0.5f),
+    /** CCD readout smear: a faint vertical line through the whole column of a bright light. */
+    CCD_SMEAR("ccdSmear", 0f, 1f, 0f, 0f),
 
     // --- video-only extras ---
     BLOCKINESS("blockiness", 0f, 1f, 0f, 0.35f),

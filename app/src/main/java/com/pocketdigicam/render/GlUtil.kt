@@ -27,7 +27,7 @@ object GlUtil {
         check(err == GLES30.GL_NO_ERROR) { "$op: GL error 0x${Integer.toHexString(err)}" }
     }
 
-    fun createTexture2D(width: Int, height: Int, filter: Int = GLES30.GL_LINEAR): Int {
+    fun createTexture2D(width: Int, height: Int, filter: Int = GLES30.GL_LINEAR, halfFloat: Boolean = false): Int {
         val ids = IntArray(1)
         GLES30.glGenTextures(1, ids, 0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ids[0])
@@ -35,10 +35,17 @@ object GlUtil {
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, filter)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexImage2D(
-            GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, width, height, 0,
-            GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null,
-        )
+        if (halfFloat) {
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, width, height, 0,
+                GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null,
+            )
+        } else {
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, width, height, 0,
+                GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null,
+            )
+        }
         return ids[0]
     }
 
@@ -111,9 +118,13 @@ class GlProgram(vertexSource: String, fragmentSource: String) {
     fun release() = GLES30.glDeleteProgram(id)
 }
 
-/** Offscreen colour target: an RGBA8 texture attached to a framebuffer. */
-class RenderTarget(val width: Int, val height: Int, filter: Int = GLES30.GL_LINEAR) {
-    val texture: Int = GlUtil.createTexture2D(width, height, filter)
+/**
+ * Offscreen colour target: an RGBA8 texture attached to a framebuffer, or RGBA16F with
+ * [halfFloat] for light energy above 1. Half-float rendering needs EXT_color_buffer_half_float
+ * (or _float); without it the framebuffer is incomplete and the constructor throws.
+ */
+class RenderTarget(val width: Int, val height: Int, filter: Int = GLES30.GL_LINEAR, halfFloat: Boolean = false) {
+    val texture: Int = GlUtil.createTexture2D(width, height, filter, halfFloat)
     val framebuffer: Int
 
     init {
@@ -125,7 +136,12 @@ class RenderTarget(val width: Int, val height: Int, filter: Int = GLES30.GL_LINE
             GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, texture, 0,
         )
         val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
-        check(status == GLES30.GL_FRAMEBUFFER_COMPLETE) { "FBO incomplete: 0x${Integer.toHexString(status)}" }
+        if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            GLES30.glDeleteFramebuffers(1, intArrayOf(framebuffer), 0)
+            GLES30.glDeleteTextures(1, intArrayOf(texture), 0)
+            error("FBO incomplete: 0x${Integer.toHexString(status)}")
+        }
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
     }
 

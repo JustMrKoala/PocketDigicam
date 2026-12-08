@@ -77,6 +77,8 @@ class LookRenderer {
     private lateinit var blocks: GlProgram
     private lateinit var presentProgram: GlProgram
     private lateinit var lightsProgram: GlProgram
+    private lateinit var flareProgram: GlProgram
+    private lateinit var columnProgram: GlProgram
 
     private var viewfinder: EGLSurface? = null
     /** Pixel size of the viewfinder, from the SurfaceView's own callback (not an EGL query). */
@@ -92,8 +94,18 @@ class LookRenderer {
     private var importSettings: RenderSettings? = null
     private val sourceMatrix = FloatArray(16)
     private var stage: RenderTarget? = null
-    /** Half-size map of the light sources, for the streak effect. */
+    /** Half-size light-energy map, and the flare and smear targets built from it. */
     private var lights: RenderTarget? = null
+    private var flareTmp: RenderTarget? = null
+    private var flareA: RenderTarget? = null
+    private var flareB: RenderTarget? = null
+    private var column: RenderTarget? = null
+
+    /** Null until first tried: whether light energy can be kept in half-float targets. */
+    private var halfFloatLights: Boolean? = null
+
+    /** Light energy is stored times this; 1 with half floats, smaller for 8-bit targets. */
+    private val energyScale: Float get() = if (halfFloatLights == true) 1f else 1f / 24f
     private var ping: RenderTarget? = null
     private var pong: RenderTarget? = null
     /** Holds the stamped output so the stamp never feeds back into the motion-blend history. */
@@ -121,6 +133,8 @@ class LookRenderer {
         blocks = GlProgram(Shaders.VERTEX, Shaders.BLOCKS)
         presentProgram = GlProgram(Shaders.VERTEX, Shaders.PRESENT_2D)
         lightsProgram = GlProgram(Shaders.VERTEX, Shaders.LIGHTS)
+        flareProgram = GlProgram(Shaders.VERTEX, Shaders.FLARE)
+        columnProgram = GlProgram(Shaders.VERTEX, Shaders.COLUMN)
         GlUtil.checkGl("LookRenderer.start")
     }
 
@@ -201,8 +215,9 @@ class LookRenderer {
             cameraTexture?.release()
             cameraSurface = null
             cameraTexture = null
-            stage?.delete(); ping?.delete(); pong?.delete(); scratch?.delete(); lights?.delete()
-            stage = null; ping = null; pong = null; scratch = null; lastFinal = null; lights = null
+            stage?.delete(); ping?.delete(); pong?.delete(); scratch?.delete()
+            stage = null; ping = null; pong = null; scratch = null; lastFinal = null
+            deleteLightTargets()
             if (stampTexture != 0) GLES30.glDeleteTextures(1, intArrayOf(stampTexture), 0)
             stampTexture = 0; stampSource = null
             core.makeCurrentPbuffer()
@@ -401,26 +416,9 @@ class LookRenderer {
         Quad.draw()
         if (probeNow) probe("stage", stageTarget.width, stageTarget.height)
 
-        // 1b. light map for the streaks (only when the look uses them)
-        val streaks = s.look[Look.STREAK] > 0f
-        if (streaks) {
-            val lw = max(16, stageTarget.width / 2)
-            val lh = max(16, stageTarget.height / 2)
-            if (lights?.width != lw || lights?.height != lh) {
-                lights?.delete()
-                lights = RenderTarget(lw, lh)
-            }
-            val lt = checkNotNull(lights)
-            lt.bind()
-            lightsProgram.use()
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, stageTarget.texture)
-            lightsProgram.setInt("uSrc", 0)
-            lightsProgram.setVec4("uRect", 0f, 0f, 1f, 1f)
-            // One light texel covers 2 stage texels; the 4x4 grid spans it.
-            lightsProgram.setVec2("uSpan", 0.5f / stageTarget.width, 0.5f / stageTarget.height)
-            Quad.draw()
-        }
+        // 1b. stray light: light map, scratch flares and CCD smear (only when the look uses them)
+        val strayLight = s.look[Look.STREAK] > 0f || s.look[Look.CCD_SMEAR] > 0f
+        if (strayLight) renderStrayLight(stageTarget, outW.toFloat() / outH, s.look[Look.STREAK_LENGTH])
 
         // 2. look from stage into whichever of ping/pong is not last frame's output
         val prev = lastFinal?.takeIf { it.width == outW && it.height == outH }
@@ -432,14 +430,22 @@ class LookRenderer {
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, stageTarget.texture)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, (prev ?: stageTarget).texture)
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, if (streaks) checkNotNull(lights).texture else stageTarget.texture)
+        // Unused samplers still need a valid texture; the stage stands in.
+        val stray = listOf(flareA, flareB, column).map { if (strayLight) checkNotNull(it).texture else stageTarget.texture }
+        for ((i, tex) in stray.withIndex()) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE2 + i)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex)
+        }
         look.setInt("uSrc", 0)
         look.setInt("uPrev", 1)
-        look.setInt("uLights", 2)
+        look.setInt("uFlareA", 2)
+        look.setInt("uFlareB", 3)
+        look.setInt("uColumn", 4)
+        look.setFloat("uEnergyScale", energyScale)
         look.setVec4("uRect", 0f, 0f, 1f, 1f)
         look.setVec2("uSrcTexel", 1f / stageTarget.width, 1f / stageTarget.height)
-        look.setFloat("uNoiseScale", max(outH / 480f, 1f))
+        // Noise grain is one sensor pixel: at least a 480-line pixel, and at least one stage texel.
+        look.setFloat("uNoiseScale", max(max(outH / 480f, 1f), outH.toFloat() / stageTarget.height))
         look.setFloat("uFrame", (frame++ % 100_000).toFloat())
         look.setFloat("uPrevMix", if (s.video && prev != null) s.look[Look.MOTION_SOFT] else 0f)
         applyLookUniforms(look, s.look)
@@ -589,6 +595,86 @@ class LookRenderer {
         Quad.draw()
     }
 
+    /**
+     * GL thread. Builds the stray-light textures from the stage: the light-energy map, a flare
+     * along each of the two scratch directions, and the per-column CCD smear.
+     */
+    private fun renderStrayLight(stageTarget: RenderTarget, aspect: Float, length: Float) {
+        val lw = max(16, stageTarget.width / 2)
+        val lh = max(16, stageTarget.height / 2)
+        if (lights?.width != lw || lights?.height != lh) {
+            deleteLightTargets()
+            if (halfFloatLights == null) {
+                halfFloatLights = try {
+                    RenderTarget(16, 16, halfFloat = true).delete()
+                    true
+                } catch (e: IllegalStateException) {
+                    DiagLog.w(TAG, "No half-float render targets, light energy uses 8 bits", e)
+                    false
+                }
+            }
+            val hf = halfFloatLights == true
+            lights = RenderTarget(lw, lh, halfFloat = hf)
+            flareTmp = RenderTarget(lw, lh, halfFloat = hf)
+            flareA = RenderTarget(lw, lh, halfFloat = hf)
+            flareB = RenderTarget(lw, lh, halfFloat = hf)
+            column = RenderTarget(lw, 1, halfFloat = hf)
+        }
+        val lt = checkNotNull(lights)
+
+        lt.bind()
+        lightsProgram.use()
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, stageTarget.texture)
+        lightsProgram.setInt("uSrc", 0)
+        lightsProgram.setVec4("uRect", 0f, 0f, 1f, 1f)
+        // One light texel covers 2 stage texels; the 4x4 grid spans it.
+        lightsProgram.setVec2("uSpan", 0.5f / stageTarget.width, 0.5f / stageTarget.height)
+        lightsProgram.setFloat("uEnergyScale", energyScale)
+        Quad.draw()
+
+        // Two scratch directions a few degrees either side of horizontal.
+        flare(lt, checkNotNull(flareA), -FLARE_ANGLE, aspect, length)
+        flare(lt, checkNotNull(flareB), FLARE_ANGLE, aspect, length)
+
+        checkNotNull(column).bind()
+        columnProgram.use()
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, lt.texture)
+        columnProgram.setInt("uSrc", 0)
+        columnProgram.setVec4("uRect", 0f, 0f, 1f, 1f)
+        Quad.draw()
+    }
+
+    /** Four FLARE passes (lights → tmp → out → tmp → out), each reaching four times further. */
+    private fun flare(lights: RenderTarget, out: RenderTarget, angle: Float, aspect: Float, length: Float) {
+        val tmp = checkNotNull(flareTmp)
+        // A full streak is FLARE_STEPS base steps long; uv x is scaled so the angle is true on screen.
+        val bx = kotlin.math.cos(angle) * length / aspect / FLARE_STEPS
+        val by = kotlin.math.sin(angle) * length / FLARE_STEPS
+        flareProgram.use()
+        flareProgram.setInt("uSrc", 0)
+        flareProgram.setVec4("uRect", 0f, 0f, 1f, 1f)
+        flareProgram.setVec3("uAtten", 0.9876f, 0.9864f, 0.9852f)
+        var src = lights
+        var power = 1f
+        for (pass in 0 until 4) {
+            val dst = if (pass % 2 == 0) tmp else out
+            dst.bind()
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, src.texture)
+            flareProgram.setVec2("uStep", bx * power, by * power)
+            flareProgram.setFloat("uPower", power)
+            Quad.draw()
+            src = dst
+            power *= 4f
+        }
+    }
+
+    private fun deleteLightTargets() {
+        lights?.delete(); flareTmp?.delete(); flareA?.delete(); flareB?.delete(); column?.delete()
+        lights = null; flareTmp = null; flareA = null; flareB = null; column = null
+    }
+
     private fun ensureTargets(outW: Int, outH: Int, loRes: Float) {
         val stageW = max(16, (outW * loRes).roundToInt())
         val stageH = max(16, (outH * loRes).roundToInt())
@@ -613,6 +699,12 @@ class LookRenderer {
 
     companion object {
         private const val TAG = "LookRenderer"
+
+        /** Half-angle between the two scratch flares, in radians (about 7.5 degrees). */
+        private const val FLARE_ANGLE = 0.13f
+
+        /** Reach of four FLARE passes in base steps: 3 * (1 + 4 + 16 + 64). */
+        private const val FLARE_STEPS = 255f
 
         /** "exposureEv" → "uExposureEv", matching the uniform names in Shaders.LOOK. */
         private val UNIFORM_NAMES: Array<String> = Array(Look.count) { i ->

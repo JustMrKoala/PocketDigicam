@@ -103,7 +103,12 @@ uniform float uFade;
 uniform float uDreamTone;
 uniform float uStreak;
 uniform float uStreakLength;
-uniform sampler2D uLights;
+uniform float uCcdSmear;
+/** Flares along the two scratch axes, and the per-column smear, from the light passes. */
+uniform sampler2D uFlareA;
+uniform sampler2D uFlareB;
+uniform sampler2D uColumn;
+uniform float uEnergyScale;
 
 // Cheap hash in [0,1); Dave Hoskins' hash without sin(), so it is stable on mobile GPUs.
 float hash12(vec2 p) {
@@ -113,6 +118,18 @@ float hash12(vec2 p) {
 }
 
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
+// Smoothly interpolated hash, scaled so its spread matches a plain hash.
+float valueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash12(i);
+    float b = hash12(i + vec2(1.0, 0.0));
+    float c = hash12(i + vec2(0.0, 1.0));
+    float d = hash12(i + vec2(1.0, 1.0));
+    return 0.5 + (mix(mix(a, b, f.x), mix(c, d, f.x), f.y) - 0.5) * 1.6;
+}
 
 void main() {
     vec2 uv = vUv;
@@ -169,24 +186,6 @@ void main() {
 
     col += bloom + smear;
 
-    // --- light streaks: two long, thin flares through each bright point, crossing at a
-    // shallow angle like a smeared or scratched lens. Sampled from the small light map
-    // (see LIGHTS); per-pixel jitter turns the gaps between taps into fine grain ---
-    if (uStreak > 0.0) {
-        vec3 streak = vec3(0.0);
-        float jitter = hash12(gl_FragCoord.xy + uFrame) / 24.0;
-        for (int a = 0; a < 2; a++) {
-            float ang = a == 0 ? -0.13 : 0.13;
-            vec2 dir = vec2(cos(ang), sin(ang)) * ht * uStreakLength;
-            for (int i = 0; i < 24; i++) {
-                float t = float(i) / 24.0 + jitter;
-                float w = pow(1.0 - t, 1.5);
-                streak += (texture(uLights, uv + dir * t).rgb + texture(uLights, uv - dir * t).rgb) * w;
-            }
-        }
-        col += streak * uStreak * 0.9;
-    }
-
     // --- dreamy diffusion: a wide, soft average of the frame. Part of it replaces local
     // contrast (the milky look of a diffusion filter); the bright part is screened on top,
     // so highlights bleed into their surroundings ---
@@ -240,6 +239,14 @@ void main() {
     col *= uClipGain;
     col = clamp((col - uShadowCrush) / (1.0 - uShadowCrush), 0.0, 1.0);
 
+    // --- stray light. Flare and smear are extra light landing on the sensor, so they are
+    // added as energy and saturate smoothly toward white (1 - e^-x) instead of clipping ---
+    if (uStreak > 0.0 || uCcdSmear > 0.0) {
+        vec3 extra = ((texture(uFlareA, uv).rgb + texture(uFlareB, uv).rgb) * uStreak * 1.5
+                   + texture(uColumn, vec2(uv.x, 0.5)).rgb * uCcdSmear * 1.5) / uEnergyScale;
+        col = 1.0 - (1.0 - clamp(col, 0.0, 1.0)) * exp(-extra);
+    }
+
     // --- nostalgic tone: green-teal shadows, warm cream highlights ---
     if (uDreamTone > 0.0) {
         float lt = luma(col);
@@ -256,17 +263,20 @@ void main() {
     }
 
     // --- step 5: sensor noise. Chroma noise dominates, and grows in shadows ---
-    vec2 np = floor(gl_FragCoord.xy / uNoiseScale);
+    // Noise lives on the sensor's pixel grid (uNoiseScale output pixels per sensor pixel) and
+    // is interpolated between them, so it is as soft as the picture instead of crisp speckle.
+    vec2 np = gl_FragCoord.xy / uNoiseScale;
     vec2 seed = uFrame * vec2(17.0, 31.0);
-    float n1 = hash12(np + seed) - 0.5;
-    float n2 = hash12(np * 1.37 + 91.7 + seed.yx) - 0.5;
-    float n3 = hash12(np * 0.73 + 13.1 + seed * 0.5) - 0.5;
+    float n1 = valueNoise(np + seed) - 0.5;
+    float n2 = valueNoise(np * 1.37 + 91.7 + seed.yx) - 0.5;
+    float n3 = valueNoise(np * 0.73 + 13.1 + seed * 0.5) - 0.5;
     float y0 = luma(col);
     float shadowBoost = 1.0 + uChromaNoiseShadow * pow(1.0 - clamp(y0, 0.0, 1.0), 2.0);
     vec2 cbcr = vec2(-0.1687 * col.r - 0.3313 * col.g + 0.5 * col.b,
                       0.5 * col.r - 0.4187 * col.g - 0.0813 * col.b);
     cbcr += vec2(n1, n2) * uChromaNoise * shadowBoost;
-    float y1 = y0 + n3 * uLumaNoise;
+    // Shot noise plus amplified read noise: strongest in the shadows, where gain is highest.
+    float y1 = y0 + n3 * uLumaNoise * (0.7 + 1.1 * (1.0 - clamp(y0, 0.0, 1.0)));
     col = vec3(y1 + 1.402 * cbcr.y,
                y1 - 0.344136 * cbcr.x - 0.714136 * cbcr.y,
                y1 + 1.772 * cbcr.x);
@@ -316,10 +326,13 @@ void main() {
 """
 
     /**
-     * Light map for the streaks: a small copy of the frame holding only point lights. Each
-     * texel keeps the brightest of a 4x4 grid under it, so a street light a few pixels wide
-     * survives the downscale. Only spots much brighter than their surroundings count, so lit
-     * walls, snow or sky do not streak.
+     * Light map: an estimate of how much light really hit each spot. The camera frame clips
+     * at white, but a street light is many times brighter than "white". Pixels near the clip
+     * point are therefore boosted steeply, so a lamp carries far more energy than a lit wall
+     * that only just reaches white. Values are linear light (gamma removed). Each texel keeps
+     * the brightest of a 4x4 grid so lamps a few pixels wide survive the half-size map.
+     * Only spots that stand out from their surroundings get that boost: a lit wall or snow
+     * that just reaches white is about as bright as white, not a light source.
      */
     const val LIGHTS = """#version 300 es
 precision highp float;
@@ -327,6 +340,8 @@ in vec2 vUv;
 out vec4 fragColor;
 uniform sampler2D uSrc;
 uniform vec2 uSpan;
+/** 1 for half-float targets; below 1 to fit the energy into an 8-bit fallback target. */
+uniform float uEnergyScale;
 void main() {
     vec3 m = vec3(0.0);
     for (int j = 0; j < 4; j++) {
@@ -335,17 +350,67 @@ void main() {
             m = max(m, texture(uSrc, vUv + o).rgb);
         }
     }
-    // Mean brightness of a ring about 8 stage texels out: the light's surroundings.
-    vec3 around = vec3(0.0);
+    // Brightest spot on a ring about 8 stage texels out. A lamp is dark all around; the edge
+    // of a bright wall is not, so only real point lights stand out from it.
+    float bg = 0.0;
     for (int k = 0; k < 12; k++) {
         float a = float(k) * 0.5236;
-        around += texture(uSrc, vUv + vec2(cos(a), sin(a)) * uSpan * 16.0).rgb;
+        vec3 r = texture(uSrc, vUv + vec2(cos(a), sin(a)) * uSpan * 16.0).rgb;
+        bg = max(bg, max(r.r, max(r.g, r.b)));
     }
-    around /= 12.0;
     float peak = max(m.r, max(m.g, m.b));
-    float bg = max(around.r, max(around.g, around.b));
-    float isPoint = smoothstep(0.2, 0.5, peak - bg);
-    fragColor = vec4(max(m - 0.85, 0.0) * isPoint, 1.0);
+    float isPoint = smoothstep(0.15, 0.5, peak - bg);
+    vec3 lin = pow(m, vec3(2.2));
+    // Only light near the clip point flares. A clipped point light stands for up to 24x white;
+    // a clipped area for about 1x, and with a small weight, so it barely flares.
+    float over = smoothstep(0.82, 1.0, peak);
+    float energy = over * mix(0.04, 1.0 + 23.0 * over * over, isPoint);
+    fragColor = vec4(lin * energy * uEnergyScale, 1.0);
+}
+"""
+
+    /**
+     * One step of a light-streak blur (after Kawase). Seven taps along [uStep], weighted by
+     * uAtten^(|i| * uPower). Run four times with uPower = 1, 4, 16, 64 and the step scaled the
+     * same way: a long, smooth streak from few samples. Each tap's weight is per colour, red
+     * reaching furthest, as diffraction from fine scratches spreads long wavelengths widest.
+     */
+    const val FLARE = """#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+uniform sampler2D uSrc;
+uniform vec2 uStep;
+uniform float uPower;
+uniform vec3 uAtten;
+void main() {
+    vec3 acc = vec3(0.0);
+    vec3 wsum = vec3(0.0);
+    for (int i = -3; i <= 3; i++) {
+        vec3 w = pow(uAtten, vec3(abs(float(i)) * uPower));
+        acc += w * texture(uSrc, vUv + uStep * float(i)).rgb;
+        wsum += w;
+    }
+    fragColor = vec4(acc / wsum, 1.0);
+}
+"""
+
+    /**
+     * CCD smear. During readout every column shifts its charge down past the bright spots, so
+     * a little of their light lands in every pixel of that column: a faint, even vertical line
+     * from top to bottom. This pass sums each column of the light map into a one-row texture.
+     */
+    const val COLUMN = """#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+uniform sampler2D uSrc;
+void main() {
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < 48; i++) {
+        sum += texture(uSrc, vec2(vUv.x, (float(i) + 0.5) / 48.0)).rgb;
+    }
+    fragColor = vec4(sum / 48.0, 1.0);
 }
 """
 
