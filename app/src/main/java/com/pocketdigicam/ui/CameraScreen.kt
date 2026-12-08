@@ -93,7 +93,7 @@ fun CameraScreen(viewModel: CameraViewModel = viewModel(), onOpen: (Screen) -> U
         ) {
             Viewfinder(
                 modifier = Modifier.fillMaxSize(),
-                onSurface = { surface -> viewModel.renderer.setViewfinder(surface) },
+                onSurface = { surface, w, h -> viewModel.renderer.setViewfinder(surface, w, h) },
             )
         }
 

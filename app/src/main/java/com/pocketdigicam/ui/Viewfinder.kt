@@ -16,7 +16,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 @Composable
 fun Viewfinder(
     modifier: Modifier,
-    onSurface: (Surface?) -> Unit,
+    onSurface: (Surface?, width: Int, height: Int) -> Unit,
 ) {
     Box(modifier) {
         AndroidView(
@@ -27,11 +27,11 @@ fun Viewfinder(
                         override fun surfaceCreated(holder: SurfaceHolder) = Unit
 
                         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                            onSurface(holder.surface)
+                            onSurface(holder.surface, width, height)
                         }
 
                         override fun surfaceDestroyed(holder: SurfaceHolder) {
-                            onSurface(null)
+                            onSurface(null, 0, 0)
                         }
                     })
                 }

@@ -77,6 +77,10 @@ class LookRenderer {
     private lateinit var presentProgram: GlProgram
 
     private var viewfinder: EGLSurface? = null
+    /** Pixel size of the viewfinder, from the SurfaceView's own callback (not an EGL query). */
+    private var viewfinderWidth = 0
+    private var viewfinderHeight = 0
+    private var cameraFrames = 0
     private var recordEgl: EGLSurface? = null
     private var recordSink: RecordFrameSink? = null
     private var importSource: FrameSource? = null
@@ -123,10 +127,13 @@ class LookRenderer {
     }
 
     /** Attaches or detaches the on-screen viewfinder. Blocks until the GL side has updated. */
-    fun setViewfinder(surface: Surface?) = gl.runSync {
+    fun setViewfinder(surface: Surface?, width: Int = 0, height: Int = 0) = gl.runSync {
         val core = egl ?: return@runSync
         viewfinder?.let { core.destroySurface(it) }
         viewfinder = null
+        viewfinderWidth = width
+        viewfinderHeight = height
+        Log.d(TAG, "viewfinder ${width}x$height valid=${surface?.isValid}")
         if (surface != null && surface.isValid) {
             viewfinder = try {
                 core.createWindowSurface(surface)
@@ -198,6 +205,9 @@ class LookRenderer {
     private fun onCameraFrame() {
         val st = cameraTexture ?: return
         st.updateTexImage()
+        if (++cameraFrames % 120 == 1) {
+            Log.d(TAG, "camera frame #$cameraFrames viewfinder=${viewfinder != null} ${viewfinderWidth}x$viewfinderHeight")
+        }
         // While a movie is being imported the camera is ignored, so its frames never mix in.
         if (importSource != null || egl == null) return
         st.getTransformMatrix(texMatrix)
@@ -241,8 +251,8 @@ class LookRenderer {
 
         if (vf != null) {
             core.makeCurrent(vf)
-            presentTo(out, core.surfaceWidth(vf), core.surfaceHeight(vf))
-            core.swapBuffers(vf)
+            presentTo(out, viewfinderWidth, viewfinderHeight)
+            if (!core.swapBuffers(vf)) Log.w(TAG, "viewfinder swap failed")
         }
         if (rec != null && pts != null) {
             core.makeCurrent(rec)
