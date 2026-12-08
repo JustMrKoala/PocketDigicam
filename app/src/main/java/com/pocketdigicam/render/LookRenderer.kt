@@ -81,6 +81,9 @@ class LookRenderer {
     private var viewfinderWidth = 0
     private var viewfinderHeight = 0
     private var cameraFrames = 0
+    /** Set for sampled frames: reads back pixels after each pass to find where output goes black. */
+    private var probeNow = false
+    private var lastLookFbo = 0
     private var recordEgl: EGLSurface? = null
     private var recordSink: RecordFrameSink? = null
     private var importSource: FrameSource? = null
@@ -205,6 +208,7 @@ class LookRenderer {
     private fun onCameraFrame() {
         val st = cameraTexture ?: return
         st.updateTexImage()
+        probeNow = cameraFrames % 60 == 0
         if (++cameraFrames % 120 == 1) {
             DiagLog.d(TAG, "camera frame #$cameraFrames viewfinder=${viewfinder != null} ${viewfinderWidth}x$viewfinderHeight")
         }
@@ -252,6 +256,7 @@ class LookRenderer {
         if (vf != null) {
             core.makeCurrent(vf)
             presentTo(out, viewfinderWidth, viewfinderHeight)
+            if (probeNow) probe("window", viewfinderWidth, viewfinderHeight, defaultFramebuffer = true)
             if (!core.swapBuffers(vf)) DiagLog.w(TAG, "viewfinder swap failed")
         }
         if (rec != null && pts != null) {
@@ -338,11 +343,13 @@ class LookRenderer {
         // One output pixel spans crop[2]/stageW of the source; the 2x2 taps sit at ±1/4 of that.
         program.setVec2("uTap", 0.25f * crop[2] / stageTarget.width, 0.25f * crop[3] / stageTarget.height)
         Quad.draw()
+        if (probeNow) probe("stage", stageTarget.width, stageTarget.height)
 
         // 2. look from stage into whichever of ping/pong is not last frame's output
         val prev = lastFinal?.takeIf { it.width == outW && it.height == outH }
         val lookTarget = if (prev === ping) checkNotNull(pong) else checkNotNull(ping)
         lookTarget.bind()
+        lastLookFbo = lookTarget.framebuffer
         look.use()
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, stageTarget.texture)
@@ -357,6 +364,7 @@ class LookRenderer {
         applyLookUniforms(look, s.look)
         Quad.draw()
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        if (probeNow) probe("look", outW, outH)
 
         var result = lookTarget
 
@@ -462,6 +470,29 @@ class LookRenderer {
     }
 
     /** GL thread. Draws [target] letterboxed into the viewfinder's current surface. */
+    /** Logs the average colour of a 4x4 patch at the centre of the bound framebuffer. */
+    private fun probe(label: String, width: Int, height: Int, defaultFramebuffer: Boolean = false) {
+        if (!defaultFramebuffer) GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, currentFbo(label))
+        val px = ByteBuffer.allocateDirect(4 * 4 * 4).order(ByteOrder.nativeOrder())
+        GLES30.glReadPixels(width / 2 - 2, height / 2 - 2, 4, 4, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, px)
+        var r = 0
+        var g = 0
+        var b = 0
+        for (i in 0 until 16) {
+            r += px.get(i * 4).toInt() and 255
+            g += px.get(i * 4 + 1).toInt() and 255
+            b += px.get(i * 4 + 2).toInt() and 255
+        }
+        DiagLog.d(TAG, "probe $label ${width}x$height avg rgb=${r / 16},${g / 16},${b / 16} err=0x${Integer.toHexString(GLES30.glGetError())}")
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+    }
+
+    private fun currentFbo(label: String): Int = when (label) {
+        "stage" -> stage?.framebuffer ?: 0
+        "look" -> lastLookFbo
+        else -> 0
+    }
+
     private fun presentTo(target: RenderTarget, width: Int, height: Int) {
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, width, height)
