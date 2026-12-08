@@ -316,9 +316,10 @@ void main() {
 """
 
     /**
-     * Light map for the streaks: a small copy of the frame holding only what is brighter than
-     * a light source's threshold. Each texel keeps the brightest of a 4x4 grid under it, so a
-     * street light a few pixels wide survives the downscale.
+     * Light map for the streaks: a small copy of the frame holding only point lights. Each
+     * texel keeps the brightest of a 4x4 grid under it, so a street light a few pixels wide
+     * survives the downscale. Only spots much brighter than their surroundings count, so lit
+     * walls, snow or sky do not streak.
      */
     const val LIGHTS = """#version 300 es
 precision highp float;
@@ -334,7 +335,17 @@ void main() {
             m = max(m, texture(uSrc, vUv + o).rgb);
         }
     }
-    fragColor = vec4(max(m - 0.72, 0.0), 1.0);
+    // Mean brightness of a ring about 8 stage texels out: the light's surroundings.
+    vec3 around = vec3(0.0);
+    for (int k = 0; k < 12; k++) {
+        float a = float(k) * 0.5236;
+        around += texture(uSrc, vUv + vec2(cos(a), sin(a)) * uSpan * 16.0).rgb;
+    }
+    around /= 12.0;
+    float peak = max(m.r, max(m.g, m.b));
+    float bg = max(around.r, max(around.g, around.b));
+    float isPoint = smoothstep(0.2, 0.5, peak - bg);
+    fragColor = vec4(max(m - 0.85, 0.0) * isPoint, 1.0);
 }
 """
 
