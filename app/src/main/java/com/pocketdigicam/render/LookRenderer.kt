@@ -71,6 +71,7 @@ class LookRenderer {
     )
 
     private lateinit var resampleOes: GlProgram
+    private lateinit var rawOes: GlProgram
     private lateinit var resample2d: GlProgram
     private lateinit var look: GlProgram
     private lateinit var blocks: GlProgram
@@ -111,6 +112,7 @@ class LookRenderer {
         cameraTexture = st
         cameraSurface = Surface(st)
         resampleOes = GlProgram(Shaders.VERTEX, Shaders.RESAMPLE_OES)
+        rawOes = GlProgram(Shaders.VERTEX, Shaders.RAW_OES)
         resample2d = GlProgram(Shaders.VERTEX, Shaders.RESAMPLE_2D)
         look = GlProgram(Shaders.VERTEX, Shaders.LOOK)
         blocks = GlProgram(Shaders.VERTEX, Shaders.BLOCKS)
@@ -209,6 +211,7 @@ class LookRenderer {
         val st = cameraTexture ?: return
         st.updateTexImage()
         probeNow = cameraFrames % 60 == 0
+        if (probeNow) DiagLog.d(TAG, "camera texMatrix=${texMatrix.joinToString(",") { "%.2f".format(it) }}")
         if (++cameraFrames % 120 == 1) {
             DiagLog.d(TAG, "camera frame #$cameraFrames viewfinder=${viewfinder != null} ${viewfinderWidth}x$viewfinderHeight")
         }
@@ -329,6 +332,20 @@ class LookRenderer {
         val outH = s.outHeight
         ensureTargets(outW, outH, s.loRes)
         val stageTarget = checkNotNull(stage)
+
+        if (probeNow && input.target == GLES11Ext.GL_TEXTURE_EXTERNAL_OES) {
+            // Diagnostic: the raw camera texture, no crop or downscale.
+            val raw = checkNotNull(scratch)
+            raw.bind()
+            rawOes.use()
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(input.target, input.texture)
+            rawOes.setInt("uTex", 0)
+            rawOes.setMat4("uTexMatrix", input.matrix)
+            rawOes.setVec4("uRect", 0f, 0f, 1f, 1f)
+            Quad.draw()
+            probe("raw", raw.width, raw.height)
+        }
 
         // 1. resample into the stage
         stageTarget.bind()

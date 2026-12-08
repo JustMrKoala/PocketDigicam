@@ -258,6 +258,19 @@ void main() {
 """
 
     /** Presents a 2D texture into the current framebuffer with a clip-space rectangle. */
+    /** Diagnostic: the camera texture copied straight through, with no crop or downscale. */
+    const val RAW_OES = """#version 300 es
+#extension GL_OES_EGL_image_external_essl3 : require
+precision highp float;
+in vec2 vUv;
+uniform samplerExternalOES uTex;
+uniform mat4 uTexMatrix;
+out vec4 fragColor;
+void main() {
+    fragColor = vec4(texture(uTex, (uTexMatrix * vec4(vUv, 0.0, 1.0)).xy).rgb, 1.0);
+}
+"""
+
     const val PRESENT_2D = """#version 300 es
 precision highp float;
 in vec2 vUv;
