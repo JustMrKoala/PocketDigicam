@@ -67,13 +67,13 @@ private fun readPermissions(): Array<String> =
         arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 
-private fun readGranted(context: Context): Boolean =
+internal fun readGranted(context: Context): Boolean =
     readPermissions().all {
         ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
     }
 
 /** Photos and movies saved by this app, newest first. */
-private fun queryGallery(context: Context): List<GalleryItem> {
+internal fun queryGallery(context: Context): List<GalleryItem> {
     val resolver = context.contentResolver
     val useRelativePath = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
     val pathColumn = if (useRelativePath) MediaStore.MediaColumns.RELATIVE_PATH else MediaStore.MediaColumns.DATA
@@ -105,7 +105,7 @@ private fun queryGallery(context: Context): List<GalleryItem> {
 }
 
 /** A small preview: system thumbnail on Android 10+, a decoded frame or sample otherwise. */
-private fun loadThumbnail(context: Context, item: GalleryItem): ImageBitmap? = try {
+internal fun loadThumbnail(context: Context, item: GalleryItem): ImageBitmap? = try {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         context.contentResolver.loadThumbnail(item.uri, Size(320, 240), null).asImageBitmap()
     } else if (item.isVideo) {

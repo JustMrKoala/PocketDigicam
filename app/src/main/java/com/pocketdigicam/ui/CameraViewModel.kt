@@ -42,6 +42,19 @@ val ZoomSteps = intArrayOf(1, 2, 4)
 
 enum class CaptureMode { PHOTO, VIDEO }
 
+/** The settings the camera screen's buttons change. [CameraViewModel] is the real one. */
+interface CameraControls {
+    fun setMode(mode: CaptureMode)
+    fun selectPreset(delta: Int)
+    fun setIntensity(value: Float)
+    fun toggleLoRes()
+    fun cycleZoom()
+    fun cycleFlash()
+    fun toggleStamp()
+    fun toggleVideoSize()
+    fun toggleVideoFps()
+}
+
 data class CameraUiState(
     val mode: CaptureMode = CaptureMode.PHOTO,
     val presetIndex: Int = 0,
@@ -72,7 +85,7 @@ data class CameraUiState(
  * Every visible setting lives in [CameraUiState]. [renderSettings] derives the GPU settings
  * from it, so the viewfinder, stills and movies always match.
  */
-class CameraViewModel(application: Application) : AndroidViewModel(application) {
+class CameraViewModel(application: Application) : AndroidViewModel(application), CameraControls {
     val renderer = LookRenderer().also { it.start() }
     private val camera = CameraController(application, renderer)
     private val saver = MediaSaver(application)
@@ -106,13 +119,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         refreshLive()
     }
 
-    fun setMode(mode: CaptureMode) {
+    override fun setMode(mode: CaptureMode) {
         if (_state.value.recording) return
         _state.update { it.copy(mode = mode) }
         refreshLive()
     }
 
-    fun selectPreset(delta: Int) {
+    override fun selectPreset(delta: Int) {
         val count = Presets.all.size
         _state.update { s ->
             val index = ((s.presetIndex + delta) % count + count) % count
@@ -127,24 +140,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         refreshLive()
     }
 
-    fun setIntensity(value: Float) {
+    override fun setIntensity(value: Float) {
         _state.update { it.copy(intensity = value.coerceIn(0f, 1.5f)) }
         refreshLive()
     }
 
-    fun toggleLoRes() {
+    override fun toggleLoRes() {
         _state.update { it.copy(loRes = !it.loRes) }
         refreshLive()
     }
 
-    fun cycleZoom() {
+    override fun cycleZoom() {
         _state.update { s ->
             s.copy(zoom = ZoomSteps[(ZoomSteps.indexOf(s.zoom) + 1) % ZoomSteps.size])
         }
         refreshLive()
     }
 
-    fun cycleFlash() {
+    override fun cycleFlash() {
         val next = when (_state.value.flash) {
             FlashMode.OFF -> FlashMode.FLASH
             FlashMode.FLASH -> FlashMode.TORCH
@@ -155,18 +168,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         refreshLive()
     }
 
-    fun toggleStamp() {
+    override fun toggleStamp() {
         _state.update { it.copy(stampOn = !it.stampOn) }
         refreshLive()
     }
 
-    fun toggleVideoSize() {
+    override fun toggleVideoSize() {
         if (_state.value.recording) return
         _state.update { it.copy(videoQvga = !it.videoQvga) }
         refreshLive()
     }
 
-    fun toggleVideoFps() {
+    override fun toggleVideoFps() {
         if (_state.value.recording) return
         _state.update { it.copy(videoFps15 = !it.videoFps15) }
         refreshLive()
