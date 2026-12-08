@@ -210,6 +210,7 @@ class LookRenderer {
     private fun onCameraFrame() {
         val st = cameraTexture ?: return
         st.updateTexImage()
+        st.getTransformMatrix(texMatrix)
         probeNow = cameraFrames % 60 == 0
         if (probeNow) DiagLog.d(TAG, "camera texMatrix=${texMatrix.joinToString(",") { "%.2f".format(it) }}")
         if (++cameraFrames % 120 == 1) {
@@ -217,7 +218,6 @@ class LookRenderer {
         }
         // While a movie is being imported the camera is ignored, so its frames never mix in.
         if (importSource != null || egl == null) return
-        st.getTransformMatrix(texMatrix)
         val input = InputTexture(
             GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexture, texMatrix.copyOf(),
             cameraWidth, cameraHeight,
@@ -355,6 +355,9 @@ class LookRenderer {
         GLES30.glBindTexture(input.target, input.texture)
         program.setInt("uTex", 0)
         program.setMat4("uTexMatrix", input.matrix)
+        // Every program shares Shaders.VERTEX; without a full-frame uRect the quad collapses
+        // to a point and the pass draws nothing (black output).
+        program.setVec4("uRect", 0f, 0f, 1f, 1f)
         val crop = cropWindow(input.width, input.height, outW.toFloat() / outH, s.zoom)
         program.setVec4("uCrop", crop[0], crop[1], crop[2], crop[3])
         // One output pixel spans crop[2]/stageW of the source; the 2x2 taps sit at ±1/4 of that.
@@ -374,6 +377,7 @@ class LookRenderer {
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, (prev ?: stageTarget).texture)
         look.setInt("uSrc", 0)
         look.setInt("uPrev", 1)
+        look.setVec4("uRect", 0f, 0f, 1f, 1f)
         look.setVec2("uSrcTexel", 1f / stageTarget.width, 1f / stageTarget.height)
         look.setFloat("uNoiseScale", max(outH / 480f, 1f))
         look.setFloat("uFrame", (frame++ % 100_000).toFloat())
@@ -393,6 +397,7 @@ class LookRenderer {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, lookTarget.texture)
             blocks.setInt("uSrc", 0)
+            blocks.setVec4("uRect", 0f, 0f, 1f, 1f)
             blocks.setVec2("uOutSize", outW.toFloat(), outH.toFloat())
             blocks.setFloat("uBlockiness", s.look[Look.BLOCKINESS])
             blocks.setFloat("uFrame", frame.toFloat())
