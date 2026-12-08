@@ -101,6 +101,9 @@ uniform float uGlow;
 uniform float uGlowRadius;
 uniform float uFade;
 uniform float uDreamTone;
+uniform float uStreak;
+uniform float uStreakLength;
+uniform sampler2D uLights;
 
 // Cheap hash in [0,1); Dave Hoskins' hash without sin(), so it is stable on mobile GPUs.
 float hash12(vec2 p) {
@@ -165,6 +168,24 @@ void main() {
     smear *= uSmearAmount / 8.0;
 
     col += bloom + smear;
+
+    // --- light streaks: two long, thin flares through each bright point, crossing at a
+    // shallow angle like a smeared or scratched lens. Sampled from the small light map
+    // (see LIGHTS); per-pixel jitter turns the gaps between taps into fine grain ---
+    if (uStreak > 0.0) {
+        vec3 streak = vec3(0.0);
+        float jitter = hash12(gl_FragCoord.xy + uFrame) / 24.0;
+        for (int a = 0; a < 2; a++) {
+            float ang = a == 0 ? -0.13 : 0.13;
+            vec2 dir = vec2(cos(ang), sin(ang)) * ht * uStreakLength;
+            for (int i = 0; i < 24; i++) {
+                float t = float(i) / 24.0 + jitter;
+                float w = pow(1.0 - t, 1.5);
+                streak += (texture(uLights, uv + dir * t).rgb + texture(uLights, uv - dir * t).rgb) * w;
+            }
+        }
+        col += streak * uStreak * 0.9;
+    }
 
     // --- dreamy diffusion: a wide, soft average of the frame. Part of it replaces local
     // contrast (the milky look of a diffusion filter); the bright part is screened on top,
@@ -291,6 +312,29 @@ void main() {
     float q = hash12(cell + uFrame * 0.37) - 0.5;
     chroma = mix(chroma, blkChroma + q * 0.03 * uBlockiness, uBlockiness * 0.7);
     fragColor = vec4(clamp(vec3(y) + chroma, 0.0, 1.0), 1.0);
+}
+"""
+
+    /**
+     * Light map for the streaks: a small copy of the frame holding only what is brighter than
+     * a light source's threshold. Each texel keeps the brightest of a 4x4 grid under it, so a
+     * street light a few pixels wide survives the downscale.
+     */
+    const val LIGHTS = """#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+uniform sampler2D uSrc;
+uniform vec2 uSpan;
+void main() {
+    vec3 m = vec3(0.0);
+    for (int j = 0; j < 4; j++) {
+        for (int i = 0; i < 4; i++) {
+            vec2 o = (vec2(float(i), float(j)) - 1.5) * uSpan;
+            m = max(m, texture(uSrc, vUv + o).rgb);
+        }
+    }
+    fragColor = vec4(max(m - 0.72, 0.0), 1.0);
 }
 """
 

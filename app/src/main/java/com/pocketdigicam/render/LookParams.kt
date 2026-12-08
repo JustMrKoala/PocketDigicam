@@ -61,6 +61,12 @@ enum class Look(
     /** Greenish shadows and creamy highlights, like old home video. */
     DREAM_TONE("dreamTone", 0f, 1f, 0f, 0f),
 
+    // --- light streaks (dirty or scratched lens) ---
+    /** Long thin flares through bright points, crossing at a shallow angle. */
+    STREAK("streak", 0f, 1.5f, 0f, 0f),
+    /** Reach of each streak, in frame heights. */
+    STREAK_LENGTH("streakLength", 0.1f, 1.2f, 0.5f, 0.5f),
+
     // --- video-only extras ---
     BLOCKINESS("blockiness", 0f, 1f, 0f, 0.35f),
     MOTION_SOFT("motionSoft", 0f, 0.4f, 0f, 0.1f),
@@ -96,7 +102,8 @@ class LookParams private constructor(private val values: FloatArray) {
     fun scaledFromNeutral(k: Float): LookParams = LookParams(
         FloatArray(Look.count) { i ->
             val p = Look.entries[i]
-            p.clamp(p.neutral + (values[i] - p.neutral) * k)
+            // Written as a weighted sum so k = 0 and k = 1 return the exact end values.
+            p.clamp(p.neutral * (1f - k) + values[i] * k)
         },
     )
 

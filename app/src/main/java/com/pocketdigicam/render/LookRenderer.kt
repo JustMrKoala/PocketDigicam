@@ -76,6 +76,7 @@ class LookRenderer {
     private lateinit var look: GlProgram
     private lateinit var blocks: GlProgram
     private lateinit var presentProgram: GlProgram
+    private lateinit var lightsProgram: GlProgram
 
     private var viewfinder: EGLSurface? = null
     /** Pixel size of the viewfinder, from the SurfaceView's own callback (not an EGL query). */
@@ -91,6 +92,8 @@ class LookRenderer {
     private var importSettings: RenderSettings? = null
     private val sourceMatrix = FloatArray(16)
     private var stage: RenderTarget? = null
+    /** Half-size map of the light sources, for the streak effect. */
+    private var lights: RenderTarget? = null
     private var ping: RenderTarget? = null
     private var pong: RenderTarget? = null
     /** Holds the stamped output so the stamp never feeds back into the motion-blend history. */
@@ -117,6 +120,7 @@ class LookRenderer {
         look = GlProgram(Shaders.VERTEX, Shaders.LOOK)
         blocks = GlProgram(Shaders.VERTEX, Shaders.BLOCKS)
         presentProgram = GlProgram(Shaders.VERTEX, Shaders.PRESENT_2D)
+        lightsProgram = GlProgram(Shaders.VERTEX, Shaders.LIGHTS)
         GlUtil.checkGl("LookRenderer.start")
     }
 
@@ -197,8 +201,8 @@ class LookRenderer {
             cameraTexture?.release()
             cameraSurface = null
             cameraTexture = null
-            stage?.delete(); ping?.delete(); pong?.delete(); scratch?.delete()
-            stage = null; ping = null; pong = null; scratch = null; lastFinal = null
+            stage?.delete(); ping?.delete(); pong?.delete(); scratch?.delete(); lights?.delete()
+            stage = null; ping = null; pong = null; scratch = null; lastFinal = null; lights = null
             if (stampTexture != 0) GLES30.glDeleteTextures(1, intArrayOf(stampTexture), 0)
             stampTexture = 0; stampSource = null
             core.makeCurrentPbuffer()
@@ -397,6 +401,27 @@ class LookRenderer {
         Quad.draw()
         if (probeNow) probe("stage", stageTarget.width, stageTarget.height)
 
+        // 1b. light map for the streaks (only when the look uses them)
+        val streaks = s.look[Look.STREAK] > 0f
+        if (streaks) {
+            val lw = max(16, stageTarget.width / 2)
+            val lh = max(16, stageTarget.height / 2)
+            if (lights?.width != lw || lights?.height != lh) {
+                lights?.delete()
+                lights = RenderTarget(lw, lh)
+            }
+            val lt = checkNotNull(lights)
+            lt.bind()
+            lightsProgram.use()
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, stageTarget.texture)
+            lightsProgram.setInt("uSrc", 0)
+            lightsProgram.setVec4("uRect", 0f, 0f, 1f, 1f)
+            // One light texel covers 2 stage texels; the 4x4 grid spans it.
+            lightsProgram.setVec2("uSpan", 0.5f / stageTarget.width, 0.5f / stageTarget.height)
+            Quad.draw()
+        }
+
         // 2. look from stage into whichever of ping/pong is not last frame's output
         val prev = lastFinal?.takeIf { it.width == outW && it.height == outH }
         val lookTarget = if (prev === ping) checkNotNull(pong) else checkNotNull(ping)
@@ -407,8 +432,11 @@ class LookRenderer {
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, stageTarget.texture)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, (prev ?: stageTarget).texture)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, if (streaks) checkNotNull(lights).texture else stageTarget.texture)
         look.setInt("uSrc", 0)
         look.setInt("uPrev", 1)
+        look.setInt("uLights", 2)
         look.setVec4("uRect", 0f, 0f, 1f, 1f)
         look.setVec2("uSrcTexel", 1f / stageTarget.width, 1f / stageTarget.height)
         look.setFloat("uNoiseScale", max(outH / 480f, 1f))

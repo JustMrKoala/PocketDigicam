@@ -9,8 +9,8 @@ import org.junit.Test
 class PresetsTest {
 
     @Test
-    fun hasFiveUniquelyNamedPresets() {
-        assertEquals(5, Presets.all.size)
+    fun hasSixUniquelyNamedPresets() {
+        assertEquals(6, Presets.all.size)
         assertEquals(Presets.all.size, Presets.all.map { it.name }.toSet().size)
     }
 
