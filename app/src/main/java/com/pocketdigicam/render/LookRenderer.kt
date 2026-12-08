@@ -221,12 +221,12 @@ class LookRenderer {
         }
         // While a movie is being imported the camera is ignored, so its frames never mix in.
         if (importSource != null || egl == null) return
-        // After the extra rotation a quarter turn swaps the frame's width and height.
-        val quarter = cameraRotation == 90 || cameraRotation == 270
+        // The camera transform turns the buffer to the natural (portrait) orientation and
+        // applyRotation turns it back to the landscape screen, so the sampled picture has the
+        // buffer's own width and height. Swapping them would crop and stretch it vertically.
         val input = InputTexture(
             GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexture, texMatrix.copyOf(),
-            if (quarter) cameraHeight else cameraWidth,
-            if (quarter) cameraWidth else cameraHeight,
+            cameraWidth, cameraHeight,
         )
         produceFrame(input, st.timestamp, fromImport = false)
     }
