@@ -124,10 +124,12 @@ class LookRenderer {
      * Returns the Surface CameraX should write preview frames into. Sets the buffer size to
      * the resolution CameraX negotiated.
      */
-    fun provideCameraSurface(width: Int, height: Int): Surface = gl.runSync {
+    fun provideCameraSurface(width: Int, height: Int, rotationDegrees: Int = 0): Surface = gl.runSync {
         cameraTexture?.setDefaultBufferSize(width, height)
         cameraWidth = width
         cameraHeight = height
+        cameraRotation = ((rotationDegrees % 360) + 360) % 360
+        DiagLog.d(TAG, "camera buffer ${width}x$height rotate=$cameraRotation")
         checkNotNull(cameraSurface) { "start() was not called" }
     }
 
@@ -211,6 +213,7 @@ class LookRenderer {
         val st = cameraTexture ?: return
         st.updateTexImage()
         st.getTransformMatrix(texMatrix)
+        applyRotation(texMatrix, cameraRotation)
         probeNow = cameraFrames % 60 == 0
         if (probeNow) DiagLog.d(TAG, "camera texMatrix=${texMatrix.joinToString(",") { "%.2f".format(it) }}")
         if (++cameraFrames % 120 == 1) {
@@ -218,9 +221,12 @@ class LookRenderer {
         }
         // While a movie is being imported the camera is ignored, so its frames never mix in.
         if (importSource != null || egl == null) return
+        // After the extra rotation a quarter turn swaps the frame's width and height.
+        val quarter = cameraRotation == 90 || cameraRotation == 270
         val input = InputTexture(
             GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexture, texMatrix.copyOf(),
-            cameraWidth, cameraHeight,
+            if (quarter) cameraHeight else cameraWidth,
+            if (quarter) cameraWidth else cameraHeight,
         )
         produceFrame(input, st.timestamp, fromImport = false)
     }
@@ -317,6 +323,31 @@ class LookRenderer {
 
     @Volatile
     private var cameraHeight = 960
+
+    /**
+     * Clockwise turn, in degrees, still needed after the SurfaceTexture transform. The camera's
+     * own transform only makes the frame upright in the device's natural orientation (portrait
+     * on phones); the activity is landscape, so the rest of the turn happens here.
+     */
+    @Volatile
+    private var cameraRotation = 0
+
+    /**
+     * Turns [m] (output uv → texture uv) so the sampled picture is rotated clockwise by
+     * [degrees] around the frame centre: m = m · R, with R mapping output uv to source uv.
+     */
+    private fun applyRotation(m: FloatArray, degrees: Int) {
+        // R as a column-major 4x4 acting on (u, v, 0, 1).
+        val r = when (degrees) {
+            90 -> floatArrayOf(0f, 1f, 0f, 0f, -1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 1f, 0f, 0f, 1f)
+            180 -> floatArrayOf(-1f, 0f, 0f, 0f, 0f, -1f, 0f, 0f, 0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f)
+            270 -> floatArrayOf(0f, -1f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 1f)
+            else -> return
+        }
+        val out = FloatArray(16)
+        android.opengl.Matrix.multiplyMM(out, 0, m, 0, r, 0)
+        out.copyInto(m)
+    }
 
     private class InputTexture(
         val target: Int,

@@ -1,7 +1,10 @@
 package com.pocketdigicam.camera
 
 import android.content.Context
+import android.hardware.display.DisplayManager
 import android.util.Size
+import android.view.Display
+import android.view.Surface
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
@@ -14,6 +17,7 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.pocketdigicam.diag.DiagLog
 import com.pocketdigicam.render.LookRenderer
 import java.util.concurrent.Executor
 import kotlin.coroutines.resume
@@ -53,7 +57,12 @@ class CameraController(private val context: Context, private val renderer: LookR
         val mainExecutor = ContextCompat.getMainExecutor(context)
         preview.setSurfaceProvider(mainExecutor) { request ->
             val size = request.resolution
-            val surface = renderer.provideCameraSurface(size.width, size.height)
+            // The camera's SurfaceTexture transform already turns the frame upright for the
+            // device's natural orientation. What is left is undoing the display's rotation.
+            val surface = renderer.provideCameraSurface(size.width, size.height, (360 - displayDegrees()) % 360)
+            request.setTransformationInfoListener(mainExecutor) { info ->
+                DiagLog.d(TAG, "preview transform rotation=${info.rotationDegrees} cameraTransform=${info.hasCameraTransform()} display=${displayDegrees()}")
+            }
             request.provideSurface(surface, mainExecutor) { /* the renderer keeps the surface */ }
         }
 
@@ -112,11 +121,26 @@ class CameraController(private val context: Context, private val renderer: LookR
         imageCapture = null
     }
 
+    /** The default display's rotation in degrees: 90 on a phone held in this landscape app. */
+    private fun displayDegrees(): Int {
+        val dm = context.getSystemService(DisplayManager::class.java)
+        return when (dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+    }
+
     private suspend fun awaitProvider(): ProcessCameraProvider = suspendCoroutine { cont ->
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener(
             { cont.resume(future.get()) },
             ContextCompat.getMainExecutor(context),
         )
+    }
+
+    private companion object {
+        const val TAG = "CameraController"
     }
 }
