@@ -391,7 +391,8 @@ class LookRenderer {
         program.setVec4("uRect", 0f, 0f, 1f, 1f)
         val crop = cropWindow(input.width, input.height, outW.toFloat() / outH, s.zoom)
         program.setVec4("uCrop", crop[0], crop[1], crop[2], crop[3])
-        // One output pixel spans crop[2]/stageW of the source; the 2x2 taps sit at ±1/4 of that.
+        // One output pixel spans crop[2]/stageW of the source; uTap is a quarter of that, the
+        // spacing of the shader's 4x4 tap grid.
         program.setVec2("uTap", 0.25f * crop[2] / stageTarget.width, 0.25f * crop[3] / stageTarget.height)
         Quad.draw()
         if (probeNow) probe("stage", stageTarget.width, stageTarget.height)

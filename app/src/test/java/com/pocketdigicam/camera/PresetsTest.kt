@@ -9,8 +9,8 @@ import org.junit.Test
 class PresetsTest {
 
     @Test
-    fun hasFourUniquelyNamedPresets() {
-        assertEquals(4, Presets.all.size)
+    fun hasFiveUniquelyNamedPresets() {
+        assertEquals(5, Presets.all.size)
         assertEquals(Presets.all.size, Presets.all.map { it.name }.toSet().size)
     }
 
@@ -36,8 +36,9 @@ class PresetsTest {
             val lo = p.resolve(1f, loRes = true)
             assertTrue(lo.jpegQuality < normal.jpegQuality)
             assertTrue(lo.jpegQuality >= 30)
-            assertEquals(0.5f, lo.loResFactor, 0f)
-            assertEquals(1f, normal.loResFactor, 0f)
+            assertEquals(p.detail * 0.5f, lo.loResFactor, 1e-6f)
+            assertEquals(p.detail, normal.loResFactor, 0f)
+            assertTrue(p.detail in 0.25f..1f)
             assertTrue(lo.look[Look.CHROMA_NOISE] > normal.look[Look.CHROMA_NOISE])
         }
     }

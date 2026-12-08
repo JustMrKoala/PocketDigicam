@@ -28,12 +28,16 @@ out vec4 fragColor;
 vec2 src(vec2 p) { return (uTexMatrix * vec4(p, 0.0, 1.0)).xy; }
 void main() {
     vec2 base = uCrop.xy + vUv * uCrop.zw;
+    // 4x4 grid across the output pixel (taps at ±1/8 and ±3/8 of its span), so strong
+    // downscales stay smooth instead of jagged.
     vec3 c = vec3(0.0);
-    c += SAMPLE(src(base + vec2(-uTap.x, -uTap.y))).rgb;
-    c += SAMPLE(src(base + vec2( uTap.x, -uTap.y))).rgb;
-    c += SAMPLE(src(base + vec2(-uTap.x,  uTap.y))).rgb;
-    c += SAMPLE(src(base + vec2( uTap.x,  uTap.y))).rgb;
-    fragColor = vec4(c * 0.25, 1.0);
+    for (int j = 0; j < 4; j++) {
+        for (int i = 0; i < 4; i++) {
+            vec2 o = (vec2(float(i), float(j)) - 1.5) * uTap;
+            c += SAMPLE(src(base + o)).rgb;
+        }
+    }
+    fragColor = vec4(c / 16.0, 1.0);
 }
 """
 
@@ -92,6 +96,11 @@ uniform float uChromaAb;
 
 uniform float uFlashSim;
 uniform float uFlashRadius;
+
+uniform float uGlow;
+uniform float uGlowRadius;
+uniform float uFade;
+uniform float uDreamTone;
 
 // Cheap hash in [0,1); Dave Hoskins' hash without sin(), so it is stable on mobile GPUs.
 float hash12(vec2 p) {
@@ -157,6 +166,24 @@ void main() {
 
     col += bloom + smear;
 
+    // --- dreamy diffusion: a wide, soft average of the frame. Part of it replaces local
+    // contrast (the milky look of a diffusion filter); the bright part is screened on top,
+    // so highlights bleed into their surroundings ---
+    if (uGlow > 0.0) {
+        vec3 wide = vec3(0.0);
+        for (int ring = 1; ring <= 3; ring++) {
+            float rr = uGlowRadius * float(ring) / 3.0;
+            for (int k = 0; k < 8; k++) {
+                float ang = float(k) * 0.785398 + float(ring) * 0.5236;
+                wide += texture(uSrc, uv + vec2(cos(ang), sin(ang)) * rr * ht).rgb;
+            }
+        }
+        wide /= 24.0;
+        col = mix(col, wide, clamp(uGlow * 0.3, 0.0, 0.6));
+        vec3 halo = wide * smoothstep(0.55, 1.0, luma(wide)) * uGlow;
+        col = 1.0 - (1.0 - clamp(col, 0.0, 1.0)) * (1.0 - clamp(halo, 0.0, 1.0));
+    }
+
     // --- step 2: imperfect auto white balance and CCD colour bias ---
     col *= exp2(uExposureEv);
     col *= vec3(1.0 + 0.10 * uWbWarmth, 1.0, 1.0 - 0.10 * uWbWarmth);
@@ -191,6 +218,16 @@ void main() {
     // --- step 3: low dynamic range. Highlights clip hard, shadows crush to black ---
     col *= uClipGain;
     col = clamp((col - uShadowCrush) / (1.0 - uShadowCrush), 0.0, 1.0);
+
+    // --- nostalgic tone: green-teal shadows, warm cream highlights ---
+    if (uDreamTone > 0.0) {
+        float lt = luma(col);
+        col += uDreamTone * ((1.0 - lt) * (1.0 - lt) * vec3(-0.015, 0.035, 0.01)
+                           + lt * lt * vec3(0.045, 0.025, -0.05));
+    }
+
+    // --- faded print: blacks lift, whites go slightly milky ---
+    col = mix(vec3(uFade), vec3(1.0 - uFade * 0.35), clamp(col, 0.0, 1.0));
 
     // --- temporal soft motion (video): blend with last frame ---
     if (uPrevMix > 0.0) {

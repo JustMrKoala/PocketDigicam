@@ -51,6 +51,16 @@ enum class Look(
     FLASH_SIM("flashSim", 0f, 1f, 0f, 0f),
     FLASH_RADIUS("flashRadius", 0.2f, 0.9f, 0.45f, 0.42f),
 
+    // --- dreamy diffusion (soft glow, faded blacks, nostalgic tone) ---
+    /** Wide, soft glow that bleeds light into its surroundings, like a diffusion filter. */
+    GLOW("glow", 0f, 1.5f, 0f, 0f),
+    /** Reach of the glow, in frame heights. */
+    GLOW_RADIUS("glowRadius", 0.01f, 0.12f, 0.04f, 0.04f),
+    /** Lifts blacks and softens whites, like a faded print. */
+    FADE("fade", 0f, 0.25f, 0f, 0f),
+    /** Greenish shadows and creamy highlights, like old home video. */
+    DREAM_TONE("dreamTone", 0f, 1f, 0f, 0f),
+
     // --- video-only extras ---
     BLOCKINESS("blockiness", 0f, 1f, 0f, 0.35f),
     MOTION_SOFT("motionSoft", 0f, 0.4f, 0f, 0.1f),

@@ -24,6 +24,11 @@ data class PresetSpec(
     val defaultVideoWidth: Int,
     val defaultVideoHeight: Int,
     val defaultVideoFps: Int,
+    /**
+     * Working resolution as a fraction of the output (1 = full detail). Below 1 the picture is
+     * softened by a small sensor's worth of detail before the look, like old home video.
+     */
+    val detail: Float = 1f,
 )
 
 /** What a preset produces for a given intensity and lo-res setting. */
@@ -36,6 +41,46 @@ data class ResolvedLook(
 
 object Presets {
     val all: List<PresetSpec> = listOf(
+        PresetSpec(
+            id = "daydream_dv",
+            name = "Daydream DV",
+            blurb = "Soft, hazy and faded, like old home video",
+            base = lookOf(
+                Look.SATURATION to 0.88f,
+                Look.CONTRAST to 0.92f,
+                Look.EXPOSURE_EV to 0.12f,
+                Look.WB_WARMTH to 0.25f,
+                Look.RED_ORANGE to 0.3f,
+                Look.BLUE_CYAN to 0.25f,
+                Look.GREEN_YELLOW to 0.7f,
+                Look.CLIP_GAIN to 1.12f,
+                Look.BLOOM_THRESHOLD to 0.72f,
+                Look.BLOOM_AMOUNT to 0.6f,
+                Look.BLOOM_RADIUS to 0.04f,
+                Look.SMEAR_AMOUNT to 0.15f,
+                Look.CHROMA_NOISE to 0.012f,
+                Look.LUMA_NOISE to 0.012f,
+                Look.SOFTNESS to 0.8f,
+                Look.VIGNETTE to 0.3f,
+                Look.CHROMA_AB to 0.004f,
+                Look.GLOW to 0.65f,
+                Look.GLOW_RADIUS to 0.05f,
+                Look.FADE to 0.06f,
+                Look.DREAM_TONE to 0.7f,
+                Look.BLOCKINESS to 0.3f,
+                Look.MOTION_SOFT to 0.2f,
+            ),
+            photoWidth = 1280,
+            photoHeight = 960,
+            jpegQuality = 70,
+            stampByDefault = false,
+            stampScale = 1f,
+            flashStrength = 0.6f,
+            defaultVideoWidth = 640,
+            defaultVideoHeight = 480,
+            defaultVideoFps = 30,
+            detail = 0.45f,
+        ),
         PresetSpec(
             id = "silvershot_2mp",
             name = "SilverShot 2MP",
@@ -183,14 +228,14 @@ object Presets {
 fun PresetSpec.resolve(intensity: Float, loRes: Boolean): ResolvedLook {
     var look = base.scaledFromNeutral(intensity.coerceIn(0f, 1.5f))
     var quality = jpegQuality
-    var factor = 1f
+    var factor = detail
     if (loRes) {
         quality = max(30, quality - 15)
         look = look
             .with(Look.CHROMA_NOISE, look[Look.CHROMA_NOISE] + 0.03f)
             .with(Look.LUMA_NOISE, look[Look.LUMA_NOISE] + 0.01f)
             .with(Look.BLOCKINESS, max(look[Look.BLOCKINESS], 0.3f))
-        factor = 0.5f
+        factor = detail * 0.5f
     }
     return ResolvedLook(look, quality, factor)
 }
