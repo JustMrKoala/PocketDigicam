@@ -199,11 +199,27 @@ class NoiseSource(private val sampleRate: Int, seed: Int) {
         return env * (sin(2 * PI * 1100 * time) + 0.5 * sin(2 * PI * 2200 * time))
     }
 
-    /** Occasional short clicks, as from fingers and the lens barrel. */
+    /** Chance per sample of a handling bump: on average one every [HANDLING_INTERVAL_S] seconds. */
+    private val bumpChance = 1.0 / (HANDLING_INTERVAL_S * sampleRate)
+    private var thump = 0f
+
+    /**
+     * Rare, soft handling bumps, as from fingers shifting on the body. Each is a short burst of
+     * low-passed noise, so it reads as a dull thump rather than a sharp tick.
+     */
     fun handling(): Float {
-        if (nextUnit() > 0.9998f) burst = 0.6f + 0.4f * abs(nextUnit())
+        if (burst < 0.001f && ((nextUnit() + 1.0) * 0.5) < bumpChance) {
+            burst = 0.10f + 0.10f * abs(nextUnit())
+        }
         burst *= burstDecay.toFloat()
-        return burst * nextUnit()
+        // One-pole low-pass (~400 Hz) keeps the bump dull.
+        thump += (burst * nextUnit() - thump) * THUMP_SMOOTH
+        return thump
+    }
+
+    private companion object {
+        const val HANDLING_INTERVAL_S = 12.0
+        const val THUMP_SMOOTH = 0.1f
     }
 }
 

@@ -135,6 +135,30 @@ class CheapMicChainTest {
         assertTrue("silence rms ${out.rms(out.size)} should show hiss", out.rms(out.size) > 1e-4)
     }
 
+    @Test
+    fun handlingBumpsAreRareAndSoft() {
+        val rate = 22050
+        val noise = NoiseSource(rate, seed = 7)
+        val window = rate / 20 // 50 ms
+        var bumps = 0
+        var wasLoud = false
+        var peak = 0f
+        repeat(60 * 20) {
+            var energy = 0.0
+            for (i in 0 until window) {
+                val h = noise.handling()
+                energy += h.toDouble() * h
+                peak = maxOf(peak, abs(h))
+            }
+            val loud = kotlin.math.sqrt(energy / window) > 1e-3
+            if (loud && !wasLoud) bumps++
+            wasLoud = loud
+        }
+        // About one bump every 12 s: a minute should hold a handful, never a steady ticking.
+        assertTrue("$bumps bumps in 60 s", bumps in 1..12)
+        assertTrue("peak $peak should stay soft", peak < 0.1f)
+    }
+
     private fun FloatArray.rms(count: Int): Double {
         var sum = 0.0
         val n = minOf(count, size)
