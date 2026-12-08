@@ -47,11 +47,16 @@ private val Mono = FontFamily.Monospace
 
 /** Camera screen: live GL viewfinder with the retro control column beside it. */
 @Composable
-fun CameraScreen(viewModel: CameraViewModel = viewModel(), onEdit: () -> Unit = {}) {
+fun CameraScreen(viewModel: CameraViewModel = viewModel(), onOpen: (Screen) -> Unit = {}) {
     val owner = LocalLifecycleOwner.current
     val state by viewModel.state.collectAsState()
     var bindError by remember { mutableStateOf<String?>(null) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    // Debug screen values may have changed while this screen was away.
+    LaunchedEffect(Unit) {
+        viewModel.reloadTuning()
+    }
 
     LaunchedEffect(owner) {
         try {
@@ -197,12 +202,11 @@ fun CameraScreen(viewModel: CameraViewModel = viewModel(), onEdit: () -> Unit = 
                 }
             }
 
-            Chip(
-                label = "EDIT GALLERY",
-                active = false,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = onEdit,
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Chip(label = "EDIT", active = false, modifier = Modifier.weight(1f)) { onOpen(Screen.EDIT) }
+                Chip(label = "PICS", active = false, modifier = Modifier.weight(1f)) { onOpen(Screen.GALLERY) }
+                Chip(label = "DEBUG", active = false, modifier = Modifier.weight(1f)) { onOpen(Screen.DEBUG) }
+            }
 
             // Status and shutter
             Column(horizontalAlignment = Alignment.CenterHorizontally) {

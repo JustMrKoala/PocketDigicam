@@ -11,11 +11,12 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.viewModelScope
-import com.pocketdigicam.audio.AudioParams
+import com.pocketdigicam.audio.UiSounds
 import com.pocketdigicam.camera.CameraController
 import com.pocketdigicam.camera.FlashMode
 import com.pocketdigicam.camera.MediaSaver
 import com.pocketdigicam.camera.Presets
+import com.pocketdigicam.camera.TuningStore
 import com.pocketdigicam.camera.resolve
 import com.pocketdigicam.encode.RecordingSession
 import com.pocketdigicam.encode.VideoSpec
@@ -74,7 +75,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val renderer = LookRenderer().also { it.start() }
     private val camera = CameraController(application, renderer)
     private val saver = MediaSaver(application)
-    private val audioParams = AudioParams()
+    private val tuning = TuningStore.of(application)
     private val worker: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "pd-capture").apply { isDaemon = true }
     }
@@ -193,13 +194,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val withAudio = hasPermission(Manifest.permission.RECORD_AUDIO)
         worker.execute {
             try {
-                val recording = RecordingSession(renderer, saver, s.videoSpec, withAudio, audioParams)
+                val recording = RecordingSession(renderer, saver, s.videoSpec, withAudio, tuning.audioParams())
                 recording.start()
                 session = recording
                 _state.update {
                     it.copy(recording = true, recordStartMs = System.currentTimeMillis(), message = null)
                 }
                 refreshLive()
+                UiSounds.beepStart()
             } catch (e: Exception) {
                 fail(e.message ?: "Could not start recording")
             }
@@ -220,8 +222,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
             _state.update { it.copy(recording = false, lastSaved = name) }
             refreshLive()
+            UiSounds.beepStop()
         }
     }
+
+    /** Called when the camera screen comes back, so debug-screen changes take effect. */
+    fun reloadTuning() = refreshLive()
 
     /** Movies cannot keep recording in the background, so finish the file cleanly instead. */
     fun onAppBackgrounded() {
@@ -264,6 +270,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val saved = saver.saveJpeg(still, resolved.jpegQuality)
             still.recycle()
             _state.update { it.copy(busy = false, lastSaved = saved.name) }
+            UiSounds.shutter()
         } catch (e: Exception) {
             fail(e.message ?: "Could not save photo")
         }
@@ -301,7 +308,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val resolved = s.preset.resolve(s.intensity, s.loRes)
         val flashStrength = if (s.flash == FlashMode.OFF) 0f else s.preset.flashStrength
         return RenderSettings(
-            look = resolved.look.with(Look.FLASH_SIM, flashStrength),
+            look = tuning.applyLook(resolved.look).with(Look.FLASH_SIM, flashStrength),
             outWidth = width,
             outHeight = height,
             zoom = s.zoom,

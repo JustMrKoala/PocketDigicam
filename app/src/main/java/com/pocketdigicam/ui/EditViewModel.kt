@@ -4,9 +4,9 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
-import com.pocketdigicam.audio.AudioParams
 import com.pocketdigicam.camera.MediaSaver
 import com.pocketdigicam.camera.Presets
+import com.pocketdigicam.camera.TuningStore
 import com.pocketdigicam.camera.resolve
 import com.pocketdigicam.edit.PhotoImporter
 import com.pocketdigicam.edit.VideoImporter
@@ -52,7 +52,7 @@ class EditViewModel(application: Application) {
     private val context = application
     private val renderer = LookRenderer().also { it.start() }
     private val saver = MediaSaver(application)
-    private val audioParams = AudioParams()
+    private val tuning = TuningStore.of(application)
     private val worker: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "pd-edit").apply { isDaemon = true }
     }
@@ -148,7 +148,7 @@ class EditViewModel(application: Application) {
             saver = saver,
             spec = spec,
             settings = settingsFor(s, spec.width, spec.height, video = true),
-            audioParams = audioParams,
+            audioParams = tuning.audioParams(),
             onProgress = { p -> _state.update { it.copy(progress = p) } },
         )
         importer = run
@@ -168,7 +168,7 @@ class EditViewModel(application: Application) {
             null
         }
         return RenderSettings(
-            look = resolved.look.with(Look.FLASH_SIM, 0f),
+            look = tuning.applyLook(resolved.look).with(Look.FLASH_SIM, 0f),
             outWidth = width,
             outHeight = height,
             zoom = 1,
