@@ -18,6 +18,7 @@ import com.pocketdigicam.camera.MediaSaver
 import com.pocketdigicam.camera.Presets
 import com.pocketdigicam.camera.TuningStore
 import com.pocketdigicam.camera.resolve
+import com.pocketdigicam.diag.DiagLog
 import com.pocketdigicam.encode.RecordingSession
 import com.pocketdigicam.encode.VideoSpec
 import com.pocketdigicam.render.DateStampRenderer
@@ -99,6 +100,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     suspend fun bind(owner: LifecycleOwner) {
         camera.bind(owner)
+        DiagLog.d("Camera", "bound to lifecycle, flash=${camera.hasFlash}")
         _state.update { it.copy(hasFlash = camera.hasFlash) }
         camera.setFlashMode(_state.value.flash)
         refreshLive()

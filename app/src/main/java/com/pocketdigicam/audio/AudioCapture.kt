@@ -4,7 +4,7 @@ import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
-import android.util.Log
+import com.pocketdigicam.diag.DiagLog
 import kotlin.math.max
 
 /** Receives processed mono 16-bit PCM at the chain's target rate. */
@@ -80,7 +80,7 @@ class AudioCapture(private val params: AudioParams = AudioParams()) {
                 written += m
             }
         } catch (e: IllegalStateException) {
-            Log.w(TAG, "Audio capture stopped unexpectedly", e)
+            DiagLog.w(TAG, "Audio capture stopped unexpectedly", e)
         }
     }
 

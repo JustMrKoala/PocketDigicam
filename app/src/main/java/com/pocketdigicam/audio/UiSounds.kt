@@ -3,7 +3,7 @@ package com.pocketdigicam.audio
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
-import android.util.Log
+import com.pocketdigicam.diag.DiagLog
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.PI
@@ -60,7 +60,7 @@ object UiSounds {
                 track.release()
             } catch (e: Exception) {
                 // Sounds are decoration; a failed clip must never affect capture.
-                Log.w(TAG, "Sound playback failed", e)
+                DiagLog.w(TAG, "Sound playback failed", e)
             }
         }
     }

@@ -38,6 +38,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pocketdigicam.camera.FlashMode
+import com.pocketdigicam.diag.DiagLog
 import kotlinx.coroutines.delay
 
 private val Orange = Color(0xFFFF8A1F)
@@ -63,6 +64,7 @@ fun CameraScreen(viewModel: CameraViewModel = viewModel(), onOpen: (Screen) -> U
             viewModel.bind(owner)
         } catch (e: Exception) {
             bindError = e.message ?: "Camera unavailable"
+            DiagLog.e("Camera", "bind failed", e)
         }
     }
 

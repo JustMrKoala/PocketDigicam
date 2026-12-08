@@ -5,7 +5,7 @@ import android.graphics.SurfaceTexture
 import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES30
-import android.util.Log
+import com.pocketdigicam.diag.DiagLog
 import android.view.Surface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -133,12 +133,12 @@ class LookRenderer {
         viewfinder = null
         viewfinderWidth = width
         viewfinderHeight = height
-        Log.d(TAG, "viewfinder ${width}x$height valid=${surface?.isValid}")
+        DiagLog.d(TAG, "viewfinder ${width}x$height valid=${surface?.isValid}")
         if (surface != null && surface.isValid) {
             viewfinder = try {
                 core.createWindowSurface(surface)
             } catch (e: IllegalStateException) {
-                Log.w(TAG, "Viewfinder surface unavailable", e)
+                DiagLog.w(TAG, "Viewfinder surface unavailable", e)
                 null
             }
         }
@@ -206,7 +206,7 @@ class LookRenderer {
         val st = cameraTexture ?: return
         st.updateTexImage()
         if (++cameraFrames % 120 == 1) {
-            Log.d(TAG, "camera frame #$cameraFrames viewfinder=${viewfinder != null} ${viewfinderWidth}x$viewfinderHeight")
+            DiagLog.d(TAG, "camera frame #$cameraFrames viewfinder=${viewfinder != null} ${viewfinderWidth}x$viewfinderHeight")
         }
         // While a movie is being imported the camera is ignored, so its frames never mix in.
         if (importSource != null || egl == null) return
@@ -252,7 +252,7 @@ class LookRenderer {
         if (vf != null) {
             core.makeCurrent(vf)
             presentTo(out, viewfinderWidth, viewfinderHeight)
-            if (!core.swapBuffers(vf)) Log.w(TAG, "viewfinder swap failed")
+            if (!core.swapBuffers(vf)) DiagLog.w(TAG, "viewfinder swap failed")
         }
         if (rec != null && pts != null) {
             core.makeCurrent(rec)

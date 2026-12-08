@@ -3,7 +3,7 @@ package com.pocketdigicam.ui
 import android.app.Application
 import android.graphics.Bitmap
 import android.net.Uri
-import android.util.Log
+import com.pocketdigicam.diag.DiagLog
 import com.pocketdigicam.camera.MediaSaver
 import com.pocketdigicam.camera.Presets
 import com.pocketdigicam.camera.TuningStore
@@ -105,7 +105,7 @@ class EditViewModel(application: Application) {
                 }
                 _state.update { it.copy(busy = false, progress = 1f, lastSaved = name, message = "Saved $name") }
             } catch (e: Exception) {
-                Log.w(TAG, "Edit failed", e)
+                DiagLog.w(TAG, "Edit failed", e)
                 _state.update { it.copy(busy = false, message = e.message ?: "Could not process this file") }
             }
         }

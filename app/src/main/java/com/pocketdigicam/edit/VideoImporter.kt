@@ -6,7 +6,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.ParcelFileDescriptor
-import android.util.Log
+import com.pocketdigicam.diag.DiagLog
 import com.pocketdigicam.audio.AudioCapture
 import com.pocketdigicam.audio.AudioParams
 import com.pocketdigicam.audio.CheapMicChain
@@ -210,7 +210,7 @@ class VideoImporter(
             if (!cancelled) encoder.finish(muxer)
         } catch (e: Exception) {
             // A broken audio track must not sink the video: record it as video-only.
-            Log.w(TAG, "Audio import failed, continuing without it", e)
+            DiagLog.w(TAG, "Audio import failed, continuing without it", e)
             muxer.setExpectedTracks(1)
         } finally {
             try {
@@ -266,7 +266,7 @@ class VideoImporter(
         try {
             detach()
         } catch (e: IllegalStateException) {
-            Log.w(TAG, "Renderer already released", e)
+            DiagLog.w(TAG, "Renderer already released", e)
         }
         decoder?.let {
             try {
@@ -282,7 +282,7 @@ class VideoImporter(
         try {
             releaseSource()
         } catch (e: IllegalStateException) {
-            Log.w(TAG, "Renderer already released", e)
+            DiagLog.w(TAG, "Renderer already released", e)
         }
         encoder?.release()
         encoder = null
@@ -290,7 +290,7 @@ class VideoImporter(
             writer?.finish()
         } catch (e: IllegalStateException) {
             // The muxer never started, so there is nothing to finalise.
-            Log.w(TAG, "Muxer not started", e)
+            DiagLog.w(TAG, "Muxer not started", e)
         }
         writer = null
         outPfd?.close()

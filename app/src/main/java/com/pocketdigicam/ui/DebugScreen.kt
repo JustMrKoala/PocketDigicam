@@ -1,12 +1,17 @@
 package com.pocketdigicam.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -14,19 +19,25 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import com.pocketdigicam.audio.AudioParams
 import com.pocketdigicam.camera.AudioKnobs
 import com.pocketdigicam.camera.TuningStore
+import com.pocketdigicam.diag.DiagLog
 import com.pocketdigicam.render.Look
 
 /**
@@ -62,6 +73,8 @@ fun DebugScreen(onClose: () -> Unit) {
             }) { Text("Reset all") }
             Button(onClick = onClose) { Text("Back") }
         }
+
+        LogPanel()
 
         Text("LOOK — empty means the preset value (shown as the CCD default)")
         for (look in Look.entries) {
@@ -135,3 +148,50 @@ private fun SliderRow(
 
 private fun format(v: Float): String = "%.3f".format(v)
 private fun format(v: Double): String = "%.3f".format(v)
+
+/** The in-app log and the last crash report, so problems can be copied without adb. */
+@Composable
+private fun LogPanel() {
+    val context = LocalContext.current
+    val logText by DiagLog.text.collectAsState()
+    val logScroll = rememberScrollState()
+    var crashReport by remember { mutableStateOf(DiagLog.lastCrash(context)) }
+
+    LaunchedEffect(logText) { logScroll.scrollTo(logScroll.maxValue) }
+
+    crashReport?.let { report ->
+        Text("LAST CRASH (from the previous run)", color = Color(0xFFFF5A4E))
+        Text(report, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+        Button(onClick = {
+            DiagLog.clearCrash(context)
+            crashReport = null
+        }) { Text("Clear crash report") }
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("LOG", modifier = Modifier.weight(1f))
+        Button(onClick = {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("PocketDigicam log", logText.ifEmpty { "(empty)" }))
+        }) { Text("Copy log") }
+        Button(onClick = { DiagLog.clear() }) { Text("Clear log") }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(260.dp)
+            .background(Color.Black)
+            .padding(6.dp)
+            .verticalScroll(logScroll),
+    ) {
+        Text(
+            text = logText.ifEmpty { "No log entries yet." },
+            fontFamily = FontFamily.Monospace,
+            fontSize = 10.sp,
+            color = Color(0xFFD0D0D0),
+        )
+    }
+}
