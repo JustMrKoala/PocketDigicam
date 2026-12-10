@@ -136,6 +136,25 @@ class CheapMicChainTest {
     }
 
     @Test
+    fun zoomMotorIsSilentUntilTheZoomMoves() {
+        val noise = NoiseSource(22050, seed = 5)
+        var idle = 0.0
+        repeat(22050 * 3) { idle = maxOf(idle, abs(noise.motor())) }
+        assertEquals("motor must be silent while the zoom is still", 0.0, idle, 0.0)
+
+        noise.startMotor(0.5)
+        var running = 0.0
+        repeat(22050 / 2) { running = maxOf(running, abs(noise.motor())) }
+        assertTrue("motor should whirr while zooming, peak $running", running > 0.3)
+
+        // After it stops and spins down (well under a second), it is silent again.
+        repeat(22050) { noise.motor() }
+        var after = 0.0
+        repeat(22050) { after = maxOf(after, abs(noise.motor())) }
+        assertEquals(0.0, after, 0.0)
+    }
+
+    @Test
     fun handlingBumpsAreRareAndSoft() {
         val rate = 22050
         val noise = NoiseSource(rate, seed = 7)

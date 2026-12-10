@@ -19,6 +19,13 @@ fun interface PcmSink {
  */
 class AudioCapture(private val params: AudioParams = AudioParams()) {
     @Volatile private var running = false
+    /** Set from any thread; the capture thread starts the zoom motor sound and clears it. */
+    @Volatile private var motorRequested = false
+
+    /** Adds a short zoom-motor whirr to the sound, as when the zoom moves while filming. */
+    fun zoomMotor() {
+        motorRequested = true
+    }
     private var thread: Thread? = null
     private var record: AudioRecord? = null
 
@@ -73,6 +80,10 @@ class AudioCapture(private val params: AudioParams = AudioParams()) {
             while (running) {
                 val n = rec.read(input, 0, BLOCK)
                 if (n <= 0) continue
+                if (motorRequested) {
+                    motorRequested = false
+                    chain.zoomMotor()
+                }
                 for (i in 0 until n) floats[i] = input[i] / 32768f
                 val m = chain.process(floats, n, processed)
                 for (i in 0 until m) pcm[i] = (processed[i] * 32767f).toInt().toShort()

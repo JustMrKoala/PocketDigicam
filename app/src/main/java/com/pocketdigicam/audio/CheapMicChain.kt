@@ -30,7 +30,7 @@ data class AudioParams(
     val satMix: Double = 0.6,
     /** Outdoor rumble. Re-adds low frequencies the band-pass removes, so wind is exaggerated. */
     val windAmount: Double = 0.35,
-    /** Faint motor whirr from the zoom motor. */
+    /** Level of the zoom motor's whirr. It only sounds while the zoom moves (see [CheapMicChain.zoomMotor]). */
     val motorAmount: Double = 0.5,
     /** Clicks and thumps when the camera is handled. */
     val handlingAmount: Double = 0.5,
@@ -114,6 +114,9 @@ class CheapMicChain(
         return written
     }
 
+    /** The zoom motor runs for a moment, as when the zoom lever is pressed. Call on the processing thread. */
+    fun zoomMotor(seconds: Double = 0.6) = noise.startMotor(seconds)
+
     fun reset() {
         antiAlias.reset(); resampler.reset()
         hp1.reset(); hp2.reset(); lp1.reset(); lp2.reset(); peak.reset(); windSplit.reset()
@@ -192,11 +195,33 @@ class NoiseSource(private val sampleRate: Int, seed: Int) {
         return brown * (1.2f * lowEnv + 0.25f * gust.toFloat())
     }
 
-    /** Motor whirr: two low tones, slowly amplitude-modulated. */
+    private var motorSamplesLeft = 0
+    private var motorEnv = 0.0
+    private var motorPhase = 0.0
+    private val motorRamp = exp(-1.0 / (0.025 * sampleRate))
+
+    /** Runs the zoom motor for [seconds]: it spins up, whirrs, then spins down. */
+    fun startMotor(seconds: Double) {
+        motorSamplesLeft = (seconds * sampleRate).toInt()
+    }
+
+    /**
+     * Zoom motor: silent unless [startMotor] was called. A small DC motor buzzes at its
+     * commutation rate with a gear whine above it; the speed wobbles a little under load.
+     * The level ramps over about 25 ms, so it starts and stops like a motor, not a switch.
+     */
     fun motor(): Double {
+        val target = if (motorSamplesLeft > 0) 1.0 else 0.0
+        if (motorSamplesLeft > 0) motorSamplesLeft--
+        motorEnv = target + (motorEnv - target) * motorRamp
+        if (motorEnv < 1e-4) return 0.0
         val time = t.toDouble() / sampleRate
-        val env = 0.5 + 0.5 * sin(2 * PI * 0.8 * time)
-        return env * (sin(2 * PI * 1100 * time) + 0.5 * sin(2 * PI * 2200 * time))
+        val speed = 0.85 + 0.15 * motorEnv + 0.03 * sin(2 * PI * 7.0 * time)
+        motorPhase += 2 * PI * 190.0 * speed / sampleRate
+        if (motorPhase > 2 * PI) motorPhase -= 2 * PI
+        val buzz = sin(motorPhase) + 0.6 * sin(2 * motorPhase) + 0.35 * sin(3 * motorPhase)
+        val whine = 0.25 * sin(6 * motorPhase)
+        return motorEnv * (0.5 * (buzz + whine) + 0.15 * nextUnit())
     }
 
     /** Chance per sample of a handling bump: on average one every [HANDLING_INTERVAL_S] seconds. */

@@ -154,6 +154,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application),
         _state.update { s ->
             s.copy(zoom = ZoomSteps[(ZoomSteps.indexOf(s.zoom) + 1) % ZoomSteps.size])
         }
+        // A real zoom motor is heard on the movie's sound track while it moves.
+        session?.zoomMotor()
         refreshLive()
     }
 

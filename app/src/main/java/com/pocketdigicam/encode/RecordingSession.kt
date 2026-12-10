@@ -81,6 +81,11 @@ class RecordingSession(
         }
     }
 
+    /** The zoom moved: the movie's sound gets a short motor whirr. */
+    fun zoomMotor() {
+        audio?.zoomMotor()
+    }
+
     /** Stops capture and finalises the file. Returns the saved name. */
     fun stop(): String {
         val movieUri = checkNotNull(uri) { "not started" }
